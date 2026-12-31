@@ -17,6 +17,14 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
                  bool isSymlink = false, bool isOpen = false,
                  std::optional<bool> isExecutableHint = std::nullopt);
 
+// перечитать icons.conf
+void reloadCustomIcons();
+
+// иконка закладки из icons.conf (dir:<title>, dir:<name>, dir:drive)
+QString resolveBookmarkGlyph(const QString& title,
+                             const std::filesystem::path& path,
+                             const QString& fallbackGlyph);
+
 // значки nerd font для интерфейса
 namespace Glyph {
     inline const QString FolderClosed{"\ue5ff"};

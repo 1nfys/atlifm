@@ -18,7 +18,7 @@ class BookmarksBar;
 class MillerViewContainer;
 class TuiStatusBar;
 
-// «open files» диалог выбора файла в полном дизайне основного окна: панель закладок + 3 колонки miller,
+// open files диалог выбора файла в полном дизайне основного окна: панель закладок + 3 колонки miller,
 // сверху в режиме save строка имени, снизу адресная строка как в основном окне.
 // живёт оверлеем в mainwindow и отдельным окном в portalservice
 class FileChooserDialog : public QWidget {
@@ -41,11 +41,11 @@ public:
     bool canGoBack() const;
     bool canGoForward() const;
 
-    // режимы портального backend'а xdg (системный «выбрать файл» из браузера, см. portalservice)
+    // режимы портального backend'а xdg (системный выбрать файл из браузера, см. portalservice)
     void setMultipleSelectionEnabled(bool enabled);
     void setDirectoryMode(bool enabled);
     void setSaveMode(bool enabled, const QString& initialName = QString());
-    // надпись главной кнопки (портал accept_label, «extract in» задаёт extract)
+    // надпись главной кнопки (портал accept_label, extract in задаёт extract)
     void setAcceptLabel(const QString& label);
     // все выделенные файлы (для multiple), без выделения текущий
     QStringList selectedFilePaths() const;

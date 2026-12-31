@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QDrag>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHeaderView>
@@ -39,12 +40,19 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cctype>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+
+#ifdef __unix__
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace Widgets {
 
@@ -58,6 +66,14 @@ constexpr int kIconColorRole = Qt::UserRole + 5;
 
 bool isEntryItem(const QTreeWidgetItem* item) {
     return item && !item->data(0, kMemberPathRole).toString().isEmpty();
+}
+
+QString archiveItemDoubleClickKey(const QTreeWidgetItem* item) {
+    if (!item) return {};
+    const QString entry = item->data(0, kEntryPathRole).toString();
+    if (!entry.isEmpty()) return QStringLiteral("e:") + entry;
+    if (item->data(0, kIsDirRole).toBool()) return QStringLiteral("<root>");
+    return {};
 }
 
 bool isVisibleEntry(const QTreeWidgetItem* item) {
@@ -265,6 +281,22 @@ std::filesystem::path archiveCacheDir(const std::filesystem::path& archive) {
     return std::filesystem::path((base + QStringLiteral("/archive-drag/") +
                                   QString::fromLatin1(hash)).toStdString());
 }
+
+#ifdef __unix__
+int s_archiveCacheLockFd = -1;
+
+void acquireSharedCacheLock(const QString& baseDir) {
+    if (s_archiveCacheLockFd >= 0) return;
+    const QByteArray lockPath = QFile::encodeName(baseDir + QStringLiteral("/.lock"));
+    int fd = -1;
+    do {
+        fd = ::open(lockPath.constData(), O_CREAT | O_RDONLY | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return;
+    while (::flock(fd, LOCK_SH) < 0 && errno == EINTR) {}
+    s_archiveCacheLockFd = fd;
+}
+#endif
 
 void cleanupOldArchiveCacheOnce() {
     static bool done = false;
@@ -688,6 +720,10 @@ bool ArchiveTreeWidget::extractToCache(const QStringList& members, const QString
                        .arg(QString::fromUtf8(ec.message().c_str()));
         return false;
     }
+#ifdef __unix__
+    acquireSharedCacheLock(
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/archive-drag"));
+#endif
 
     const bool singleStream = Core::XdgUtils::isSingleStreamArchive(m_archivePath);
 
@@ -811,6 +847,7 @@ bool ArchiveTreeWidget::extractToCache(const QStringList& members, const QString
 }
 
 void ArchiveTreeWidget::startDrag(Qt::DropActions /*supportedactions*/) {
+    m_lastLeftPressKey.clear();
     if (m_extracting) {
         emit messageRequested(QStringLiteral("Extraction in progress"));
         return;
@@ -1005,6 +1042,9 @@ void ArchiveTreeWidget::selectRangeTo(QTreeWidgetItem* target, bool additive) {
 }
 
 void ArchiveTreeWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) {
+        m_lastLeftPressKey.clear();
+    }
     if (event->button() == Qt::LeftButton) {
         m_gestureButtonDown = true;
         m_boxGesturePending = false;
@@ -1013,6 +1053,7 @@ void ArchiveTreeWidget::mousePressEvent(QMouseEvent* event) {
         const bool inRightGutter = event->pos().x() >= viewport()->width() - 18;
         QTreeWidgetItem* item = itemAt(event->pos());
         if (item && (event->modifiers() & Qt::ShiftModifier)) {
+            m_lastLeftPressKey.clear();
             m_isRubberBanding = false;
             m_boxGesturePending = false;
             m_shiftSelecting = true;
@@ -1022,6 +1063,7 @@ void ArchiveTreeWidget::mousePressEvent(QMouseEvent* event) {
             return;
         }
         if (!item || inRightGutter) {
+            m_lastLeftPressKey.clear();
             beginBoxSelection(event->pos(), event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier));
             setFocus(Qt::MouseFocusReason);
             event->accept();
@@ -1031,6 +1073,7 @@ void ArchiveTreeWidget::mousePressEvent(QMouseEvent* event) {
         const bool inLeftGutter = event->pos().x() < 16 ||
             (itemRect.isValid() && event->pos().x() < itemRect.left() + 4);
         if (inLeftGutter) {
+            m_lastLeftPressKey.clear();
             m_isRubberBanding = false;
             m_pressPos = event->pos();
             m_boxGesturePending = true;
@@ -1038,6 +1081,12 @@ void ArchiveTreeWidget::mousePressEvent(QMouseEvent* event) {
             QTreeWidget::mousePressEvent(event);
             if (isEntryItem(item)) m_selectionAnchor = item;
             return;
+        }
+        if (event->modifiers() & Qt::ControlModifier) {
+            m_lastLeftPressKey.clear();
+        } else {
+            m_lastLeftPressKey = archiveItemDoubleClickKey(item);
+            m_lastLeftPressTimer.restart();
         }
         m_isRubberBanding = false;
         m_pressPos = event->pos();
@@ -1130,24 +1179,34 @@ void ArchiveTreeWidget::mouseReleaseEvent(QMouseEvent* event) {
 
 void ArchiveTreeWidget::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
-        m_gestureButtonDown = true;
-        m_shiftSelecting = false;
-        m_boxGesturePending = false;
-        emit selectionInteractionStarted();
         const bool inRightGutter = event->pos().x() >= viewport()->width() - 18;
         QTreeWidgetItem* item = itemAt(event->pos());
+        const bool hasMod = (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier));
+        bool inGutter = inRightGutter || event->pos().x() < 16;
         if (item) {
             const QRect itemRect = visualItemRect(item);
-            const bool inGutter = inRightGutter || event->pos().x() < 16 ||
-                (itemRect.isValid() && event->pos().x() < itemRect.left() + 4);
-            if (inGutter) {
-                event->accept();
-                return;
+            if (itemRect.isValid() && event->pos().x() < itemRect.left() + 4) {
+                inGutter = true;
             }
+        }
+        const QString itemKey = (!inGutter && item) ? archiveItemDoubleClickKey(item) : QString();
+        const bool sameItemDoubleClick =
+            !hasMod && !itemKey.isEmpty()
+            && !m_lastLeftPressKey.isEmpty() && itemKey == m_lastLeftPressKey
+            && m_lastLeftPressTimer.isValid()
+            && !m_lastLeftPressTimer.hasExpired(QApplication::doubleClickInterval());
+        if (sameItemDoubleClick) {
+            m_lastLeftPressKey.clear();
+            m_gestureButtonDown = true;
+            m_shiftSelecting = false;
+            m_boxGesturePending = false;
+            emit selectionInteractionStarted();
             activateItem(item);
             event->accept();
             return;
         }
+        mousePressEvent(event);
+        return;
     }
     QTreeWidget::mouseDoubleClickEvent(event);
 }
@@ -1341,6 +1400,49 @@ void ArchiveTreeWidget::showArchiveMenu(const QPoint& pos) {
     });
 
     menu->popup(viewport()->mapToGlobal(pos));
+}
+
+void ArchiveTreeWidget::cleanupStaleCache() {
+    const QString cacheLoc = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (cacheLoc.isEmpty()) return;
+    const QString base = cacheLoc + QStringLiteral("/archive-drag");
+    QDir dir(base);
+    if (!dir.exists()) return;
+
+#ifdef __unix__
+    if (s_archiveCacheLockFd >= 0) return;
+    const QByteArray lockPath = QFile::encodeName(base + QStringLiteral("/.lock"));
+    int fd = -1;
+    do {
+        fd = ::open(lockPath.constData(), O_CREAT | O_RDONLY | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return;
+
+    int rc = -1;
+    do {
+        rc = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc < 0 && errno == EINTR);
+
+    if (rc == 0) {
+        const QFileInfoList entries = dir.entryInfoList(
+            QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+        for (const QFileInfo& fi : entries) {
+            if (fi.fileName() == QLatin1String(".lock")) continue;
+            if (fi.isDir() && !fi.isSymLink()) {
+                QDir(fi.absoluteFilePath()).removeRecursively();
+            } else {
+                QFile::remove(fi.absoluteFilePath());
+            }
+        }
+    }
+    while (::flock(fd, LOCK_SH) < 0 && errno == EINTR) {}
+    s_archiveCacheLockFd = fd;
+#else
+    const QFileInfoList entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo& fi : entries) {
+        QDir(fi.absoluteFilePath()).removeRecursively();
+    }
+#endif
 }
 
 } // namespace widgets

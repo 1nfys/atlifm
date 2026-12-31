@@ -1,6 +1,6 @@
 pkgbase = atlifm
 	pkgdesc = Terminal-style file manager with a GUI mouse-first workflow
-	pkgver = 1.0.5
+	pkgver = 1.0.6
 	pkgrel = 1
 	url = https://github.com/1nfys/atlifm
 	arch = x86_64
@@ -14,11 +14,11 @@ pkgbase = atlifm
 	depends = glib2
 	depends = hicolor-icon-theme
 	optdepends = libsecret: password management for network places
-	source = atlifm-1.0.5-fixed.tar.gz
+	source = atlifm-1.0.6-fixed.tar.gz
 	source = atlifm.metainfo.xml
 	source = atlifm.1
 	sha256sums = SKIP
-	sha256sums = 7a14e510244986dd37234c085229f0a93a4e9a605d8a9f856519455cfd868959
-	sha256sums = 04aa4b983f11c01ef3806717dffaf1cb8204c74601b5455383a35b497528ddfd
+	sha256sums = bf447f11c4c847c55fa03ad7ff676710f173484e86e02511bde2ae4fa2930398
+	sha256sums = d7eda9ea48865c5d5cd060090bf6f560deb89f49e0536b3e57b2ab3e9bd89c09
 
 pkgname = atlifm

@@ -40,9 +40,13 @@ static QString formatPathString(const std::filesystem::path& path) {
     return q;
 }
 
+int TuiStatusBar::preferredHeight() {
+    return std::max(25, QFontMetrics(Theme::getMonospaceFont(9)).height() + 10);
+}
+
 TuiStatusBar::TuiStatusBar(QWidget* parent)
     : QWidget(parent) {
-    setFixedHeight(25); // контент 18px + 7px нижнего отступа
+    setFixedHeight(preferredHeight()); // высота под шрифт + нижний отступ
     setupUi();
 }
 
@@ -186,7 +190,7 @@ void TuiStatusBar::setupUi() {
 void TuiStatusBar::updateTheme() {
     using namespace Theme::Colors;
 
-    // полупрозрачный текст "path" справа внутри строки ввода (alpha 80)
+    // полупрозрачный текст path справа внутри строки ввода (alpha 80)
     QColor dimCol = Dim();
     m_pathSuffixLabel->setStyleSheet(QString(
         "QLabel { color: rgba(%1, %2, %3, 80); font-weight: bold; padding-right: 2px; }"
@@ -504,7 +508,7 @@ void TuiStatusBar::addTrailingWidget(QWidget* widget) {
 
 void TuiStatusBar::setItemStats(int currentIndex, int totalItems, int selectedItems) {
     if (!m_statsEnabled) return;
-    // счётчик без скобок: "1/70" для фокуса, "3/70 sel" для мультивыбора
+    // счётчик без скобок: 1/70 для фокуса, 3/70 sel для мультивыбора
     if (totalItems <= 0 && selectedItems <= 0) {
         m_statsLabel->setText(QStringLiteral("0"));
     } else if (selectedItems > 1) {

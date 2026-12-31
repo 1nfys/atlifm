@@ -765,6 +765,7 @@ class ConflictResolverWidget : public QWidget {
 public:
     explicit ConflictResolverWidget(QWidget* parent = nullptr)
         : QWidget(parent) {
+        setFocusPolicy(Qt::NoFocus);
         setupUi();
     }
 
@@ -795,31 +796,47 @@ private:
         m_subtitleLabel->setStyleSheet(QString("color: %1; border: none;").arg(Subtext().name()));
         mainLayout->addWidget(m_subtitleLabel);
 
-        // строгий порядок replace и skip, без cancel
+        // строгий порядок replace, add index и skip, без cancel
         auto toolbarLayout = new QHBoxLayout();
         toolbarLayout->setSpacing(6);
 
         auto btnReplaceAll = new QPushButton("Replace", this);
+        btnReplaceAll->setFocusPolicy(Qt::NoFocus);
         btnReplaceAll->setFont(Theme::getMonospaceFont(8, QFont::Bold));
         btnReplaceAll->setCursor(Qt::PointingHandCursor);
         btnReplaceAll->setStyleSheet(QString("background-color: %1; color: %2; font-weight: bold; border: none; border-radius: 0px; padding: 5px 12px;")
                                          .arg(Accent().name(), AccentFg().name()));
         connect(btnReplaceAll, &QPushButton::clicked, this, [this]() {
             for (auto& it : m_items) {
-                it.replace = true;
+                it.action = ConflictAction::Replace;
             }
             if (m_onApply) m_onApply(m_items);
         });
         toolbarLayout->addWidget(btnReplaceAll);
 
+        auto btnAddIndexAll = new QPushButton("Add index", this);
+        btnAddIndexAll->setFocusPolicy(Qt::NoFocus);
+        btnAddIndexAll->setFont(Theme::getMonospaceFont(8, QFont::Bold));
+        btnAddIndexAll->setCursor(Qt::PointingHandCursor);
+        btnAddIndexAll->setStyleSheet(QString("background-color: %1; color: %2; border: 1px solid %3; border-radius: 0px; padding: 5px 12px;")
+                                          .arg(Surface0().name(), Text().name(), Surface1().name()));
+        connect(btnAddIndexAll, &QPushButton::clicked, this, [this]() {
+            for (auto& it : m_items) {
+                it.action = ConflictAction::AddIndex;
+            }
+            if (m_onApply) m_onApply(m_items);
+        });
+        toolbarLayout->addWidget(btnAddIndexAll);
+
         auto btnSkipAll = new QPushButton("Skip", this);
+        btnSkipAll->setFocusPolicy(Qt::NoFocus);
         btnSkipAll->setFont(Theme::getMonospaceFont(8, QFont::Bold));
         btnSkipAll->setCursor(Qt::PointingHandCursor);
         btnSkipAll->setStyleSheet(QString("background-color: %1; color: %2; border: 1px solid %3; border-radius: 0px; padding: 5px 12px;")
                                       .arg(Surface0().name(), Subtext().name(), Surface1().name()));
         connect(btnSkipAll, &QPushButton::clicked, this, [this]() {
             for (auto& it : m_items) {
-                it.replace = false;
+                it.action = ConflictAction::Skip;
             }
             if (m_onApply) m_onApply(m_items);
         });
@@ -829,6 +846,7 @@ private:
         mainLayout->addLayout(toolbarLayout);
 
         m_scrollArea = new QScrollArea(this);
+        m_scrollArea->setFocusPolicy(Qt::NoFocus);
         m_scrollArea->setWidgetResizable(true);
         m_scrollArea->setFrameShape(QFrame::NoFrame);
         m_scrollArea->setStyleSheet("QScrollArea { background-color: transparent; border: none; }");
@@ -851,6 +869,7 @@ private:
         footerLayout->addStretch(1);
 
         auto btnApply = new QPushButton("Apply Choices", this);
+        btnApply->setFocusPolicy(Qt::NoFocus);
         btnApply->setFont(Theme::getMonospaceFont(8, QFont::Bold));
         btnApply->setCursor(Qt::PointingHandCursor);
         btnApply->setStyleSheet(QString("background-color: %1; color: %2; font-weight: bold; border: none; border-radius: 0px; padding: 6px 20px;")
@@ -951,43 +970,56 @@ private:
             actRow->addStretch(1);
 
             auto btnRep = new QPushButton("Replace", card);
+            btnRep->setFocusPolicy(Qt::NoFocus);
             btnRep->setFont(Theme::getMonospaceFont(8, QFont::Bold));
             btnRep->setCursor(Qt::PointingHandCursor);
 
+            auto btnAddIdx = new QPushButton("Add index", card);
+            btnAddIdx->setFocusPolicy(Qt::NoFocus);
+            btnAddIdx->setFont(Theme::getMonospaceFont(8, QFont::Bold));
+            btnAddIdx->setCursor(Qt::PointingHandCursor);
+
             auto btnSkp = new QPushButton("Skip", card);
+            btnSkp->setFocusPolicy(Qt::NoFocus);
             btnSkp->setFont(Theme::getMonospaceFont(8, QFont::Bold));
             btnSkp->setCursor(Qt::PointingHandCursor);
 
-            auto updateRowStyle = [this, i, btnRep, btnSkp]() {
+            auto updateRowStyle = [this, i, btnRep, btnAddIdx, btnSkp]() {
                 using namespace Theme::Colors;
-                if (m_items[i].replace) {
-                    btnRep->setStyleSheet(QString("background-color: %1; color: %2; font-weight: bold; border: none; border-radius: 0px; padding: 3px 12px;")
-                                              .arg(Accent().name(), AccentFg().name()));
-                    btnSkp->setStyleSheet(QString("background-color: %1; color: %2; border: 1px solid %3; border-radius: 0px; padding: 3px 12px;")
-                                              .arg(Surface0().name(), Dim().name(), Surface1().name()));
-                } else {
-                    btnRep->setStyleSheet(QString("background-color: %1; color: %2; border: 1px solid %3; border-radius: 0px; padding: 3px 12px;")
-                                              .arg(Surface0().name(), Dim().name(), Surface1().name()));
-                    btnSkp->setStyleSheet(QString("background-color: %1; color: %2; font-weight: bold; border: 1px solid %1; border-radius: 0px; padding: 3px 12px;")
-                                              .arg(Surface1().name(), Text().name()));
-                }
+                const QString activeAccent = QString("background-color: %1; color: %2; font-weight: bold; border: none; border-radius: 0px; padding: 3px 12px;")
+                                                 .arg(Accent().name(), AccentFg().name());
+                const QString activeNeutral = QString("background-color: %1; color: %2; font-weight: bold; border: 1px solid %1; border-radius: 0px; padding: 3px 12px;")
+                                                  .arg(Surface1().name(), Text().name());
+                const QString inactive = QString("background-color: %1; color: %2; border: 1px solid %3; border-radius: 0px; padding: 3px 12px;")
+                                             .arg(Surface0().name(), Dim().name(), Surface1().name());
+
+                const auto act = m_items[i].action;
+                btnRep->setStyleSheet(act == ConflictAction::Replace ? activeAccent : inactive);
+                btnAddIdx->setStyleSheet(act == ConflictAction::AddIndex ? activeAccent : inactive);
+                btnSkp->setStyleSheet(act == ConflictAction::Skip ? activeNeutral : inactive);
             };
 
             updateRowStyle();
 
             connect(btnRep, &QPushButton::clicked, this, [this, i, updateRowStyle]() {
-                m_items[i].replace = true;
+                m_items[i].action = ConflictAction::Replace;
+                updateRowStyle();
+            });
+
+            connect(btnAddIdx, &QPushButton::clicked, this, [this, i, updateRowStyle]() {
+                m_items[i].action = ConflictAction::AddIndex;
                 updateRowStyle();
             });
 
             connect(btnSkp, &QPushButton::clicked, this, [this, i, updateRowStyle]() {
-                m_items[i].replace = false;
+                m_items[i].action = ConflictAction::Skip;
                 updateRowStyle();
             });
 
             m_rowUpdaters.push_back(updateRowStyle);
 
             actRow->addWidget(btnRep);
+            actRow->addWidget(btnAddIdx);
             actRow->addWidget(btnSkp);
             cardLayout->addLayout(actRow);
 
@@ -1309,7 +1341,13 @@ void PreviewPane::setupUi() {
         // qpointer защита: фоновый copy/move может завершиться после разрушения панели
         QPointer<PreviewPane> guard(this);
         Dnd::DragDropHandler::handleDrop(sources, targetDir, action, mods, this, [guard]() {
-            if (guard && guard->m_dirModel) guard->m_dirModel->refresh();
+            if (!guard) return;
+            if (guard->m_dirModel) guard->m_dirModel->refresh();
+            if (guard->window()) {
+                for (auto* c : guard->window()->findChildren<MillerViewContainer*>()) {
+                    c->refresh();
+                }
+            }
         });
     });
 
@@ -1513,7 +1551,7 @@ void PreviewPane::onDirContextMenu(const QPoint& globalPos, const QModelIndex& i
             Core::XdgUtils::openWithApp(app, sel.front());
         }
     });
-    // «open with...» полноразмерный диалог (оверлей в mainwindow)
+    // open with... полноразмерный диалог (оверлей в mainwindow)
     connect(menu, &TuiContextMenu::openWithRequested, this, [this, sel]() {
         if (!sel.empty()) emit openWithDialogRequested(sel.front());
     });
@@ -1522,7 +1560,8 @@ void PreviewPane::onDirContextMenu(const QPoint& globalPos, const QModelIndex& i
     connect(menu, &TuiContextMenu::extractHereRequested, this, [this, sel]() {
         if (sel.empty()) return;
         const std::filesystem::path arc = sel.front();
-        const std::filesystem::path dest = arc.parent_path();
+        const std::filesystem::path dest =
+            arc.parent_path() / Core::XdgUtils::archiveExtractDirName(arc);
         QPointer<PreviewPane> self(this);
         Core::Tasks::TaskManager::instance().submit(
             QStringLiteral("Extract %1").arg(QString::fromUtf8(arc.filename().c_str())),
@@ -1998,7 +2037,7 @@ void PreviewPane::loadPathNow(const std::filesystem::path& path, bool skipPlugin
     }
 
     // случай 1.5: архив, интерактивный листинг содержимого (асинхронная
-    // загрузка внутри модели, страница показывается сразу с «reading…»
+    // загрузка внутри модели, страница показывается сразу с reading…
     if (Core::XdgUtils::isArchive(path)) {
         if (m_archiveTree) m_archiveTree->setArchivePath(path);
         m_archiveModel->setArchive(path);
@@ -2129,7 +2168,7 @@ void PreviewPane::loadPathNow(const std::filesystem::path& path, bool skipPlugin
                 if (renderer.isValid()) {
                     QSize defSize = renderer.defaultSize();
                     if (defSize.isEmpty()) defSize = QSize(400, 400);
-                    // decompression bomb: width/height="100000" в svg дали бы
+                    // decompression bomb: width/height=100000 в svg дали бы
                     // qimage на десятки гб ещё до показа, не рендерим
                     static constexpr qint64 kMaxImagePixels = 16384LL * 16384LL;
                     if (qint64(defSize.width()) * qint64(defSize.height()) > kMaxImagePixels) {
@@ -2387,13 +2426,29 @@ void PreviewPane::showConflictResolver(const std::vector<ConflictItem>& items,
     m_pendingPath.clear();
     (*m_currentJobId)++;
     m_activePath.clear();
+    QWidget* curFocus = QApplication::focusWidget();
+    if (curFocus && curFocus != this && !isAncestorOf(curFocus)) {
+        m_preConflictFocus = curFocus;
+    }
+    auto restoreFocus = [this]() {
+        if (m_preConflictFocus && m_preConflictFocus->isVisible() && !isAncestorOf(m_preConflictFocus)) {
+            m_preConflictFocus->setFocus();
+        } else if (window()) {
+            if (auto* mvc = window()->findChild<MillerViewContainer*>()) {
+                mvc->focusCenter();
+            }
+        }
+        m_preConflictFocus.clear();
+    };
     m_conflictResolver->setupConflicts(items,
-        [this, onApply](const std::vector<ConflictItem>& res) {
+        [this, onApply, restoreFocus](const std::vector<ConflictItem>& res) {
             m_stackedWidget->setCurrentIndex(PageEmpty);
+            restoreFocus();
             if (onApply) onApply(res);
         },
-        [this, onCancel]() {
+        [this, onCancel, restoreFocus]() {
             m_stackedWidget->setCurrentIndex(PageEmpty);
+            restoreFocus();
             if (onCancel) onCancel();
         }
     );

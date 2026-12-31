@@ -173,19 +173,24 @@ FirstRunDialog::FirstRunDialog(QWidget* parent) : QDialog(parent) {
     const QColor fg = Theme::Colors::Accent();
     const QColor hover = fg.lighter(115);
 
+    const double fontScale = static_cast<double>(Theme::uiConfig().fontSize) / 13.0;
+    const int titlePx = std::max(12, static_cast<int>(std::lround(20.0 * fontScale)));
+    const int hintPx = std::max(9, static_cast<int>(std::lround(12.0 * fontScale)));
+    const int btnPx = std::max(10, static_cast<int>(std::lround(14.0 * fontScale)));
     setStyleSheet(QStringLiteral(
         "QDialog#firstRunDialog { background-color: %1; border: 2px solid %2; }"
         "QLabel { background: transparent; }"
-        "QLabel#firstRunTitle { color: %2; font-size: 20px; font-weight: 600; }"
-        "QLabel#firstRunHint { color: rgba(%3, %4, %5, %6); font-size: 12px; }"
+        "QLabel#firstRunTitle { color: %2; font-size: %8px; font-weight: 600; }"
+        "QLabel#firstRunHint { color: rgba(%3, %4, %5, %6); font-size: %9px; }"
         "QPushButton { background-color: transparent; color: %2; border: 1px solid %2;"
-        " font-size: 14px; padding: 0 18px; }"
+        " font-size: %10px; padding: 0 18px; }"
         "QPushButton:hover { background-color: rgba(%3, %4, %5, 38); }"
         "QPushButton#firstRunYes { background-color: %2; color: %1; }"
         "QPushButton#firstRunYes:hover { background-color: %7; }"
     ).arg(bg.name(), fg.name())
      .arg(fg.red()).arg(fg.green()).arg(fg.blue()).arg(150)
-     .arg(hover.name()));
+     .arg(hover.name())
+     .arg(titlePx).arg(hintPx).arg(btnPx));
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(32, 24, 32, 22);

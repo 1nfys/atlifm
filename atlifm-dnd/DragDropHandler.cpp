@@ -314,7 +314,10 @@ static bool isDifferentFilesystem(const std::filesystem::path& p1, const std::fi
     return st1.st_dev != st2.st_dev;
 }
 
-static std::filesystem::path generateCopyName(const std::filesystem::path& src, const std::filesystem::path& targetDir) {
+static std::filesystem::path generateCopyName(
+    const std::filesystem::path& src,
+    const std::filesystem::path& targetDir,
+    const std::function<bool(const std::filesystem::path&)>& extraExists = {}) {
     std::string filename = src.filename().string();
     std::string stem = filename;
     std::string ext;
@@ -361,7 +364,7 @@ static std::filesystem::path generateCopyName(const std::filesystem::path& src, 
         std::string newFilename = baseStem + "_" + std::to_string(num) + ext;
         candidate = targetDir / newFilename;
         num++;
-    } while (std::filesystem::exists(candidate, ec));
+    } while (std::filesystem::exists(candidate, ec) || (extraExists && extraExists(candidate)));
 
     return candidate;
 }
@@ -1076,7 +1079,12 @@ void DragDropHandler::handleDrop(const std::vector<std::filesystem::path>& sourc
                 if (safeParent) {
                     if (auto* mvc = qobject_cast<Widgets::MillerViewContainer*>(safeParent.data())) {
                         if (!hadError && !firstDest.empty()) {
-                            mvc->selectPathAfterRefresh(firstDest);
+                            std::error_code eqEc;
+                            const auto curDir = mvc->currentDirectory();
+                            if (firstDest.parent_path() == curDir ||
+                                std::filesystem::equivalent(firstDest.parent_path(), curDir, eqEc)) {
+                                mvc->selectPathAfterRefresh(firstDest);
+                            }
                         }
                         mvc->refresh();
                     }
@@ -1139,7 +1147,7 @@ void DragDropHandler::handleDrop(const std::vector<std::filesystem::path>& sourc
         std::filesystem::path dest = targetDir / src.filename();
         std::error_code ec;
         if (std::filesystem::exists(dest, ec)) {
-            conflicts.push_back({src, dest, true});
+            conflicts.push_back({src, dest, Widgets::ConflictAction::Replace});
         } else {
             nonConflicts.push_back({src, dest});
         }
@@ -1167,9 +1175,24 @@ void DragDropHandler::handleDrop(const std::vector<std::filesystem::path>& sourc
         previewPane->showConflictResolver(conflicts,
             [nonConflicts, executeCopyMove](const std::vector<Widgets::ConflictItem>& resolved) {
                 auto finalItems = nonConflicts;
+                std::unordered_set<std::string> queuedDests;
+                queuedDests.reserve(nonConflicts.size() + resolved.size());
+                for (const auto& p : nonConflicts) {
+                    queuedDests.insert(p.second.string());
+                }
                 for (const auto& item : resolved) {
-                    if (item.replace) {
+                    if (item.action == Widgets::ConflictAction::Replace) {
                         finalItems.push_back({item.source, item.dest});
+                        queuedDests.insert(item.dest.string());
+                    } else if (item.action == Widgets::ConflictAction::AddIndex) {
+                        auto indexedDest = generateCopyName(
+                            item.source,
+                            item.dest.parent_path(),
+                            [&queuedDests](const std::filesystem::path& cand) {
+                                return queuedDests.find(cand.string()) != queuedDests.end();
+                            });
+                        queuedDests.insert(indexedDest.string());
+                        finalItems.push_back({item.source, std::move(indexedDest)});
                     }
                 }
                 executeCopyMove(finalItems);

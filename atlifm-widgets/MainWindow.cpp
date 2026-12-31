@@ -169,7 +169,7 @@ void MainWindow::setupUi() {
 
     // 1. верхняя плоская панель вкладок
     m_tabBar = new EngineTabBar(this);
-    m_tabBar->setFixedHeight(EngineTabBar::kNormalHeight);
+    m_tabBar->setFixedHeight(EngineTabBar::preferredHeight());
     rootLayout->addWidget(m_tabBar, 0);
 
     // 2. средний ряд: разделитель закладок (110..220) + колонки miller;
@@ -227,7 +227,7 @@ void MainWindow::setupUi() {
                                    layoutUi.parentColumnWidth, layoutUi.previewColumnWidth);
 
     // свойства (пкм и properties, alt+enter, закладки) оверлей поверх всего окна:
-    // «как внешнее окно», но часть одного окна; для корня диска/фс внутри
+    // как внешнее окно, но часть одного окна; для корня диска/фс внутри
     // автоматически раскрывается консоль disk usage
     connect(m_millerView, &MillerViewContainer::propertiesRequested, this, &MainWindow::showPropertiesOverlay);
 
@@ -447,7 +447,7 @@ void MainWindow::setupUi() {
     loadSavedLayout();
 }
 
-// оверлей свойств: «как внешнее окно», но часть этого же окна, плавающая панель
+// оверлей свойств: как внешнее окно, но часть этого же окна, плавающая панель
 // с рамкой accent по центру, перекрывает только часть колонок (как окно свойств
 // nautilus); без затемнений и анимаций, radius 0. внутри propertiesdialog во
 // встроенном режиме; для корня диска/фс он сам раскрывает консоль disk usage
@@ -1159,7 +1159,7 @@ void MainWindow::showExtractChooserOverlay() {
     m_extractArchiveOverride.clear();
     if (!m_fileChooserOverlay || !m_fileChooserPage) setupFileChooserOverlay();
     if (!m_fileChooserOverlay || !m_fileChooserPage || !m_millerView) return;
-    // extract in…: тот же диалог «как open file», но в режиме каталогов
+    // extract in…: тот же диалог как open file, но в режиме каталогов
     // и с кнопкой extract, старт текущая папка; выбор подтверждает обработчик
     // filechosen (см. setupfilechooseroverlay), распаковка выделенного архива
     m_fileChooserForExtract = true;
@@ -1184,7 +1184,7 @@ void MainWindow::showExtractChooserOverlayFor(const std::filesystem::path& archi
 void MainWindow::setupShortcuts() {
     createKeybindShortcuts();
 
-    // печатные и «одноклавишные» шорткаты (g, ?, del, ctrl+c/v/x, f2…) срабатывают
+    // печатные и одноклавишные шорткаты (g, ?, del, ctrl+c/v/x, f2…) срабатывают
     // до keypressevent текстового поля, поэтому при фокусе в текстовых полях их гасим;
     // alwaysactive=true (esc, фокус на path/filter, ctrl+q) всегда активны
     connect(qApp, &QApplication::focusChanged, this,
@@ -1199,6 +1199,7 @@ void MainWindow::createKeybindShortcuts() {
     for (QShortcut* sc : std::as_const(m_keybindShortcuts))
         delete sc;
     m_keybindShortcuts.clear();
+    m_readOnlyAllowedShortcuts.clear();
     m_contextSensitiveShortcuts.clear();
 
     QList<QShortcut*> alwaysActive;
@@ -1214,6 +1215,8 @@ void MainWindow::createKeybindShortcuts() {
         // из открытого диалога
         const bool contextSensitive = action == QLatin1String("focus_path") ||
                                       action == QLatin1String("filter");
+        const bool readOnlyAllowed = action == QLatin1String("undo") ||
+                                     action == QLatin1String("redo");
         for (const QString& key : Core::Keybinds::keysFor(action)) {
             const QString canonical = QKeySequence(key).toString(QKeySequence::PortableText);
             if (canonical.isEmpty()) continue;
@@ -1237,6 +1240,7 @@ void MainWindow::createKeybindShortcuts() {
             connect(sc, &QShortcut::activated, this, wrappedFn);
             if (always) alwaysActive.append(sc);
             if (contextSensitive) m_contextSensitiveShortcuts.append(sc);
+            if (readOnlyAllowed && !always && !contextSensitive) m_readOnlyAllowedShortcuts.append(sc);
             m_keybindShortcuts.append(sc);
         }
     };
@@ -1427,7 +1431,7 @@ void MainWindow::createKeybindShortcuts() {
             return;
         }
 
-        // cheat sheet (f1/?) самый «верхний» оверлей: esc либо отменяет
+        // cheat sheet (f1/?) самый верхний оверлей: esc либо отменяет
         // захват клавиши, либо закрывает шпаргалку
         if (m_helpOverlay && m_helpOverlay->isVisible()) {
             if (m_helpPage && m_helpPage->isCapturing()) {
@@ -1594,6 +1598,8 @@ void MainWindow::createKeybindShortcuts() {
         m_textSensitiveShortcuts.removeAll(sc);
     for (QShortcut* sc : std::as_const(m_contextSensitiveShortcuts))
         m_textSensitiveShortcuts.removeAll(sc);
+    for (QShortcut* sc : std::as_const(m_readOnlyAllowedShortcuts))
+        m_textSensitiveShortcuts.removeAll(sc);
 }
 
 // живое применение keybinds.conf: перечитать конфиг, пересоздать шорткаты,
@@ -1608,6 +1614,14 @@ void MainWindow::reloadKeybinds() {
 static bool isTextInputWidget(QWidget* w) {
     return qobject_cast<QLineEdit*>(w) || qobject_cast<QTextEdit*>(w) ||
            qobject_cast<QPlainTextEdit*>(w) || qobject_cast<QAbstractSpinBox*>(w);
+}
+
+static bool isEditableTextInputWidget(QWidget* w) {
+    if (auto* le = qobject_cast<QLineEdit*>(w)) return !le->isReadOnly();
+    if (auto* te = qobject_cast<QTextEdit*>(w)) return !te->isReadOnly();
+    if (auto* pte = qobject_cast<QPlainTextEdit*>(w)) return !pte->isReadOnly();
+    if (auto* sb = qobject_cast<QAbstractSpinBox*>(w)) return !sb->isReadOnly();
+    return false;
 }
 
 void MainWindow::updateShortcutAvailability(QWidget* focus) {
@@ -1633,6 +1647,11 @@ void MainWindow::updateShortcutAvailability(QWidget* focus) {
     const bool typing = isTextInputWidget(focus) || otherOverlayOpen || promptActive;
     for (QShortcut* sc : std::as_const(m_textSensitiveShortcuts)) {
         if (sc) sc->setEnabled(!typing);
+    }
+    // в read-only текстовом просмотре (код/hex/медиа в превью) undo/redo самого редактора нет, оставляем их окну
+    const bool editableTyping = isEditableTextInputWidget(focus) || otherOverlayOpen || promptActive;
+    for (QShortcut* sc : std::as_const(m_readOnlyAllowedShortcuts)) {
+        if (sc) sc->setEnabled(!editableTyping);
     }
     // esc и ctrl+q остаются глобальными а ctrl+l и ctrl+f не должны переключать фокус пока открыт оверлей или пароль
     for (QShortcut* sc : std::as_const(m_contextSensitiveShortcuts)) {
@@ -1681,8 +1700,8 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
 
     // компактная шапка 20px при высоте окна < 480, иначе высота enginetabbar::knormalheight (30px)
     const bool compactBars = event->size().height() < 480;
-    const int barH = compactBars ? 20 : EngineTabBar::kNormalHeight;
-    const int statusBarH = 25; // статус: контент 18px + 7px отступа
+    const int barH = EngineTabBar::preferredHeight(compactBars);
+    const int statusBarH = TuiStatusBar::preferredHeight();
     if (m_tabBar && (m_tabBar->height() != barH || m_tabBar->maximumHeight() != barH)) m_tabBar->setFixedHeight(barH);
     if (m_statusBar && (m_statusBar->height() != statusBarH || m_statusBar->maximumHeight() != statusBarH)) m_statusBar->setFixedHeight(statusBarH);
 
@@ -1972,7 +1991,7 @@ void MainWindow::onTabCloseRequested(int index) {
 }
 
 void MainWindow::onNewTabRequested(const std::filesystem::path& path) {
-    // «+» и двойной клик по пустому месту шапки (клавиатурный new_tab уже перехвачен в bind)
+    // + и двойной клик по пустому месту шапки (клавиатурный new_tab уже перехвачен в bind)
     if (m_millerView && m_millerView->tryPluginOverride(QStringLiteral("new_tab"))) return;
     std::filesystem::path target = path;
     if (target.empty()) {

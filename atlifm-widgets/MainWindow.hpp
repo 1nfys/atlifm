@@ -49,7 +49,7 @@ public:
     void showPropertiesOverlay(const std::filesystem::path& path);
 
     // open with: полноразмерный оверлей диалога (поиск, default/other apps,
-    // «always use for this file type») вместо подменю
+    // always use for this file type) вместо подменю
     void showOpenWithOverlay(const std::filesystem::path& path);
 
     // extract in: тот же оверлей filechooserdialog, но в режиме каталогов
@@ -159,7 +159,7 @@ private:
     // архив для extract in… из папки превью (выделение колонок при этом пустое)
     std::filesystem::path m_extractArchiveOverride;
 
-    // cheat sheet (f1/?) оверлей поверх интерфейса «как disk usage»:
+    // cheat sheet (f1/?) оверлей поверх интерфейса как disk usage:
     // внутри можно переназначить клавиши (пишет keybinds.conf и применяет
     // бинды на лету через reloadkeybinds)
     QWidget* m_helpOverlay{nullptr};
@@ -192,6 +192,8 @@ private:
     // шорткаты, которые обязаны уступать ввод в текстовые поля этого же окна
     // (filter/path/prompt статусбара, оверлеи) см. updateshortcutavailability
     QList<QShortcut*> m_textSensitiveShortcuts;
+    // шорткаты, которые работают и при фокусе на read-only текстовом просмотре (undo/redo)
+    QList<QShortcut*> m_readOnlyAllowedShortcuts;
     // глобальные переходы к path/filter: внутри текстового поля они полезны,
     // но при открытом оверлее или prompt не должны срабатывать поверх него
     QList<QShortcut*> m_contextSensitiveShortcuts;

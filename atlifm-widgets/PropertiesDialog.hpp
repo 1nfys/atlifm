@@ -61,7 +61,7 @@ private:
     // disk usage классическая консоль внутри диалога (только каталоги):
     // шапка файловой системы и таблица видны мгновенно а скан du идет в фоне
     // течёт асинхронно (readyread в поток gui), таблица и полоса прогресса
-    // наполняются по ходу скана. закрытые подпапки показываются «?» и
+    // наполняются по ходу скана. закрытые подпапки показываются ? и
     // измеряются последними ровно одним привилегированным вызовом на весь
     // скан: живой тикет sudo молча иначе один батч pkexec на все пути
     // без создания лишних диалогов пароля
@@ -119,9 +119,9 @@ private:
     QWidget* m_diskUsageGroup{nullptr};
     QTextEdit* m_diskConsole{nullptr};
 
-    // инлайн строка статуса над консолью: чип «scanning» вплотную к
-    // полосе прогресса; пока ждём пароль, плашка «needed sudo» встаёт на место
-    // «scanning» (та же ширина), бар не сбрасывается, а замирает;
+    // инлайн строка статуса над консолью: чип scanning вплотную к
+    // полосе прогресса; пока ждём пароль, плашка needed sudo встаёт на место
+    // scanning (та же ширина), бар не сбрасывается, а замирает;
     // поле пароля настоящее (qlineedit), без попапов
     QWidget* m_diskStatusRow{nullptr};
     QLabel* m_diskScanChip{nullptr};      // scanning (плашка 13 знаков)
@@ -138,13 +138,13 @@ private:
     QProcess* m_diskProc{nullptr};
     QString m_diskBaseHtml;              // filesystem/mount/capacity/available (мгновенно)
     QString m_diskRootClean;             // cleanpath текущего пути (сверка с выводом du)
-    QSet<QString> m_diskChildren;        // подкаталоги первого уровня (для строк «?»)
+    QSet<QString> m_diskChildren;        // подкаталоги первого уровня (для строк ?)
     QHash<QString, qint64> m_diskSizes;  // имя подкаталога и байты
     QSet<QString> m_diskResolved;        // имена, для которых размер получен
     QSet<QString> m_diskRestricted;      // ошибки доступа в текущей фазе (неполный размер)
     QSet<QString> m_diskMountChildren;   // дети точки монтирования на другой файловой системе которых du пропускает
     bool m_diskMountWaveDone{false};     // их поштучная волна уже запускалась
-    QSet<QString> m_diskUnknown;         // финальные строки «?»
+    QSet<QString> m_diskUnknown;         // финальные строки ?
     QSet<QString> m_diskProgressChildren; // дети из m_disktotaldirs (одна фс) только их считаем в прогрессе
     QByteArray m_diskOutBuf;             // недособранные записи nul du
     QString m_diskErrBuf;                // недособранные строки stderr du

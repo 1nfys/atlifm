@@ -5,6 +5,7 @@
 #include "../atlifm-core/Plugins.hpp"
 #include <QLabel>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QPushButton>
@@ -12,7 +13,9 @@
 #include <QFontMetrics>
 #include <QMenu>
 #include <QAction>
+#include <QResizeEvent>
 #include <QSet>
+#include <QTimer>
 #include <algorithm>
 
 namespace Widgets {
@@ -100,8 +103,8 @@ HelpDialog::HelpDialog(QWidget* parent)
     m_captureHint->setStyleSheet(
         QString("color: %1; background-color: %2; padding: 6px 8px;")
             .arg(Theme::Colors::AccentFg().name(), Theme::Colors::Accent().name()));
+    // оверлей поверх списка, чтобы не дергать layout вниз
     m_captureHint->hide();
-    layout->addWidget(m_captureHint);
 
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(true);
@@ -170,6 +173,9 @@ QString HelpDialog::conflictForAction(const QString& actionId, const QString& ke
 
 void HelpDialog::rebuild() {
     if (!m_scroll) return;
+    const int savedScroll = m_scroll->verticalScrollBar()
+                                ? m_scroll->verticalScrollBar()->value()
+                                : 0;
 
     if (m_content) {
         // takewidget отвязывает старый контент, удаление отложенное:
@@ -250,6 +256,19 @@ void HelpDialog::rebuild() {
     }
 
     m_contentLayout->addStretch(1);
+
+    if (savedScroll > 0) {
+        QScrollArea* scroll = m_scroll;
+        QTimer::singleShot(0, scroll, [scroll, savedScroll]() {
+            if (auto* w = scroll->widget()) {
+                if (w->layout()) w->layout()->activate();
+                w->adjustSize();
+            }
+            if (auto* sb = scroll->verticalScrollBar()) {
+                sb->setValue(std::min(savedScroll, sb->maximum()));
+            }
+        });
+    }
 }
 
 void HelpDialog::addSectionHeader(const QString& title) {
@@ -334,13 +353,28 @@ void HelpDialog::addActionRow(const QString& actionId, const QString& label, int
     m_contentLayout->addWidget(row);
 }
 
+void HelpDialog::positionCaptureHint() {
+    if (!m_captureHint || !m_scroll) return;
+    const QRect r = m_scroll->geometry();
+    const int h = std::max(24, QFontMetrics(m_captureHint->font()).height() + 12);
+    m_captureHint->setGeometry(r.x(), r.y(), r.width(), h);
+    m_captureHint->raise();
+}
+
+void HelpDialog::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    positionCaptureHint();
+}
+
 void HelpDialog::beginCapture(const QString& actionId) {
     if (actionId.isEmpty()) return;
     const bool wasCapturing = isCapturing();
     m_captureAction = actionId;
     m_captureHint->setText(QString("Press new shortcut for «%1» (Esc: cancel · Backspace: disable)")
                                .arg(actionLabel(actionId)));
+    positionCaptureHint();
     m_captureHint->show();
+    m_captureHint->raise();
     if (m_status) m_status->clear();
     setFocus(Qt::OtherFocusReason);
     if (!wasCapturing) emit captureChanged(true);
@@ -393,7 +427,10 @@ void HelpDialog::disableBinding(const QString& actionId) {
 
 void HelpDialog::saveAndFinish(const QStringList& keys, const QString& status) {
     if (m_captureAction.isEmpty()) return;
-    Core::Keybinds::saveUserBinding(m_captureAction, keys);
+    if (!Core::Keybinds::saveUserBinding(m_captureAction, keys)) {
+        if (m_status) m_status->setText(QStringLiteral("Failed to save keybind config."));
+        return;
+    }
     finishCapture(status);
 }
 
@@ -417,24 +454,26 @@ void HelpDialog::keyPressEvent(QKeyEvent* event) {
         return;
     }
     const int key = event->key();
-    if (key == Qt::Key_Escape) {
+    const Qt::KeyboardModifiers mods = event->modifiers() & ~Qt::KeypadModifier;
+    if (key == Qt::Key_Escape && mods == Qt::NoModifier) {
         cancelCapture();
         event->accept();
         return;
     }
-    if (key == Qt::Key_Backspace || key == Qt::Key_Delete) {
+    // чистый backspace отключает бинд, остальное ребиндится
+    if (key == Qt::Key_Backspace && mods == Qt::NoModifier) {
         const QString id = m_captureAction;
         saveAndFinish({}, QString("Disabled: %1").arg(actionLabel(id)));
         event->accept();
         return;
     }
-    // чистые модификаторы и «неизвестные» нажатия не завершают захват
+    // чистые модификаторы и неизвестные нажатия не завершают захват
     if (key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt ||
         key == Qt::Key_Meta || key == Qt::Key_unknown) {
         event->accept();
         return;
     }
-    const QKeySequence seq(event->keyCombination());
+    const QKeySequence seq(QKeyCombination(mods, static_cast<Qt::Key>(key)));
     const QString portable = seq.toString(QKeySequence::PortableText);
     if (portable.isEmpty()) {
         event->accept();

@@ -26,7 +26,7 @@ namespace Portal {
 
 namespace {
 
-// "ay" из options (current_folder/current_file) это байтовая строка с nul в конце
+// ay из options (current_folder/current_file) это байтовая строка с nul в конце
 QString stringFromVariant(const QVariant& value) {
     if (!value.isValid()) return {};
     const auto id = value.metaType().id();
@@ -37,7 +37,7 @@ QString stringFromVariant(const QVariant& value) {
         raw = value.toByteArray();
     } else if (id == qMetaTypeId<QDBusArgument>()) {
         const QDBusArgument arg = value.value<QDBusArgument>();
-        // читать как массив можно только ровно "ay",
+        // читать как массив можно только ровно ay,
         // иной тип даст мусор или рассинхронизацию потока аргументов
         if (arg.currentSignature() != QLatin1String("ay")) return {};
         arg.beginArray();
@@ -78,7 +78,7 @@ QString initialSaveName(const QVariantMap& options) {
     return {};
 }
 
-// parent_window от фронтенда: "x11:0xhex" | "wayland:handle" | ""
+// parent_window от фронтенда: x11:0xhex | wayland:handle | 
 // импорт хендла wayland средствами qt невозможен, на wayland пропускаем;
 // на x11 foreign qwindow делает диалог модальным к окну вызывающего (s5),
 // владельцем остаёмся мы, держим до конца сессии

@@ -135,7 +135,7 @@ int TuiInputPopup::exec() {
     raise();
     activateWindow();
     // возвращаем реальный результат qdialog (accepted/rejected), а не код qeventloop:
-    // quit() всегда даёт 0 = rejected, и все вводы «отменялись»
+    // quit() всегда даёт 0 = rejected, и все вводы отменялись
     int res = QDialog::Rejected;
     QEventLoop loop;
     connect(this, &QDialog::finished, &loop, [&](int r) {

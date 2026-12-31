@@ -37,6 +37,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.0.6" date="2026-12-31">
+      <description>
+        <p>custom font scaling and fallback, glyph icon packs (icons.conf and icon_font), archive extraction into subfolders, confirm_permanent_delete option, accurate disk usage and btrfs snapshot sizing, synced removable-drive copies, persistent dir size cache, cheat sheet rebind and overlay fixes.</p>
+      </description>
+    </release>
     <release version="1.0.5" date="2026-11-24">
       <description>
         <p>symlink display in search results, drive label deduplication, polkit and sudo handling improvements.</p>

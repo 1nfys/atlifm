@@ -49,7 +49,7 @@ void FileChooserDialog::setupUi() {
     m_nameEdit->setPlaceholderText(QStringLiteral("File name"));
     m_nameEdit->setAutoFillBackground(false);
     m_nameEdit->setMinimumWidth(220);
-    m_nameEdit->setFixedHeight(26);
+    m_nameEdit->setFixedHeight(std::max(26, QFontMetrics(m_nameEdit->font()).height() + 10));
     m_nameEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_nameEdit->installEventFilter(this);
     connect(m_nameEdit, &QLineEdit::returnPressed, this, [this]() { acceptCurrent(); });
@@ -90,7 +90,7 @@ void FileChooserDialog::setupUi() {
     // двойной клик/enter по файлу в колонках выбор файла
     connect(m_miller, &MillerViewContainer::fileChosenRequested, this,
             [this](const std::filesystem::path& path) { onFileActivated(path); });
-    // ctrl+d «bookmark» внутри диалога в ту же панель закладок
+    // ctrl+d bookmark внутри диалога в ту же панель закладок
     connect(m_miller, &MillerViewContainer::bookmarkAdded, this,
             [this](const std::filesystem::path& path) {
                 if (m_bookmarksBar) m_bookmarksBar->addBookmark(path);
@@ -407,7 +407,7 @@ void FileChooserDialog::acceptCurrent() {
         }
         std::filesystem::path target(name.toUtf8().toStdString());
         // имя из портала не должно уводить запись из показанного каталога: абсолютные пути
-        // и ".."/"." отклоняем до нормализации, иначе lexically_normal() их легализует (../evil, /etc/passwd)
+        // и ../. отклоняем до нормализации, иначе lexically_normal() их легализует (../evil, /etc/passwd)
         if (target.is_absolute()) {
             if (m_statusBar) m_statusBar->setProgressMessage(QStringLiteral("Invalid file name"));
             return;

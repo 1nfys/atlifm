@@ -1,6 +1,6 @@
 # мейнтейнер 1nfys <lifawafla@gmail.com>
 pkgname=atlifm
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=1
 pkgdesc="Terminal-style file manager with a GUI mouse-first workflow"
 arch=('x86_64' 'aarch64')
@@ -13,8 +13,8 @@ source=("atlifm-$pkgver-fixed.tar.gz"
         "atlifm.metainfo.xml"
         "atlifm.1")
 sha256sums=('SKIP'
-            '7a14e510244986dd37234c085229f0a93a4e9a605d8a9f856519455cfd868959'
-            '04aa4b983f11c01ef3806717dffaf1cb8204c74601b5455383a35b497528ddfd')
+            'bf447f11c4c847c55fa03ad7ff676710f173484e86e02511bde2ae4fa2930398'
+            'd7eda9ea48865c5d5cd060090bf6f560deb89f49e0536b3e57b2ab3e9bd89c09')
 
 build() {
 	cmake -S "$pkgname-$pkgver" -B build -G Ninja \

@@ -142,7 +142,8 @@ private:
 
     // find дает у каталогов вес записи а реальный вес du считается в фоне и кэшируется
     void ensureDirSizesForSort();
-    void applyDirSizes(const QHash<QString, qulonglong>& sizes);
+    void applyDirSizes(const QHash<QString, qulonglong>& sizes,
+                       const QHash<QString, qint64>& mtimes);
     qulonglong sortSizeOf(const FileItem& item) const;
     // ключ сортировки по типу: расширение в нижнем регистре без точки
     QString sortTypeOf(const FileItem& item) const;

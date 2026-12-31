@@ -1,6 +1,6 @@
 # мейнтейнер 1nfys <lifawafla@gmail.com>
 pkgname=atlifm
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=0
 pkgdesc="Terminal-style file manager with a GUI mouse-first workflow"
 url="https://github.com/1nfys/atlifm"
@@ -15,9 +15,9 @@ source="atlifm-$pkgver-fixed.tar.gz
 
 # контрольная сумма тарбола: обновляется через 'abuild checksum' после
 # генерации архива скриптом scripts/make-src-tarball.sh
-sha512sums="eba860adc2c7ad54d645a9feeca2e453a36a1df015da92eb1936a714a75cb1d11393a315c013fcc4c86fae716ecfacf193d981f20b9e7bc08136e85de3d48990  atlifm-1.0.5-fixed.tar.gz
-9cb3d11e7e0e605865575918e01ca3f49a698eabddf93d3101c99b28184b7ab0d0ad0b2597db80b8452ab08be1a5f7e7dc1bc661fa22443ef19f0cf3cce989ff  atlifm.metainfo.xml
-4e11b68b0952e5852d287a2aaa916615645734a76786d783c08679441321d17da24ffce9c3d8d8f3f265978a1bea0eebc8369a6dd2e883e3626efc4e473f28e2  atlifm.1"
+sha512sums="c23ef97319777eff65ba77e9eb721d8917e2676c40fd1975fea1a99892ecf1b60ca7e1a4caf186746fca84a457c8d6e53d9a423b5469d51edb6a2901c67dc6ce  atlifm-1.0.6-fixed.tar.gz
+897e404d9f6b700fc531eef7badba4078be333559d6c605bdd0dd8ad74e50f96c95963840c10863c58a62d4b0603e184da309bb67a30bc8fb5390fda4de317c6  atlifm.metainfo.xml
+8b6746a2ecf199e985b8c1cf23b7e2b231a3b9a024412490afeb3aceb81019f819aab5875dc19ecd5015d1bdef437b6436ddda798517dacb427b90d0af7ee51f  atlifm.1"
 
 build() {
 	cmake -S "$srcdir"/$pkgname-$pkgver -B "$srcdir"/build -G Ninja \

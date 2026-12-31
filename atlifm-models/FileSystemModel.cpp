@@ -9,6 +9,11 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStorageInfo>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QSaveFile>
+#include <QMutexLocker>
 #include <QThreadPool>
 #include <QPointer>
 #include <QCoreApplication>
@@ -41,6 +46,121 @@ bool FileSystemModel::isInProgress(const std::filesystem::path& p) {
 }
 
 namespace {
+
+struct CachedDirSize {
+    qulonglong sizeBytes{0};
+    qint64 mtimeSec{0};
+};
+
+QString dirSizeCacheFilePath() {
+    const QString override = qEnvironmentVariable("ATLIFM_CONFIG_DIR");
+    if (!override.isEmpty()) {
+        return QDir(override).filePath(QStringLiteral("dir_sizes.tsv"));
+    }
+    QString base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (base.isEmpty()) {
+        base = QDir::homePath() + QStringLiteral("/.cache/atlifm");
+    }
+    return QDir(base).filePath(QStringLiteral("dir_sizes.tsv"));
+}
+
+// общий кэш размеров каталогов с сохранением на диск между запусками
+class DirSizeStore {
+public:
+    bool lookup(const QString& key, CachedDirSize& out) {
+        QMutexLocker lock(&m_mutex);
+        ensureLoadedLocked(dirSizeCacheFilePath());
+        const auto it = m_entries.constFind(key);
+        if (it == m_entries.constEnd()) return false;
+        out = *it;
+        return true;
+    }
+
+    void seedModelCache(const std::vector<FileItem>& items, QHash<QString, qulonglong>& modelCache) {
+        QMutexLocker lock(&m_mutex);
+        ensureLoadedLocked(dirSizeCacheFilePath());
+        for (const auto& item : items) {
+            if (!item.isDirectory) continue;
+            const QString key = QString::fromUtf8(item.path.c_str());
+            if (modelCache.contains(key)) continue;
+            const auto it = m_entries.constFind(key);
+            if (it != m_entries.constEnd()) {
+                modelCache.insert(key, it->sizeBytes);
+            }
+        }
+    }
+
+    void updateBatch(const QHash<QString, CachedDirSize>& updates) {
+        if (updates.isEmpty()) return;
+        QMutexLocker lock(&m_mutex);
+        const QString filePath = dirSizeCacheFilePath();
+        ensureLoadedLocked(filePath);
+        bool dirty = false;
+        for (auto it = updates.constBegin(); it != updates.constEnd(); ++it) {
+            const auto existing = m_entries.constFind(it.key());
+            if (existing == m_entries.constEnd() ||
+                existing->sizeBytes != it.value().sizeBytes ||
+                existing->mtimeSec != it.value().mtimeSec) {
+                m_entries.insert(it.key(), it.value());
+                dirty = true;
+            }
+        }
+        if (dirty) {
+            saveLocked(filePath);
+        }
+    }
+
+private:
+    void ensureLoadedLocked(const QString& filePath) {
+        if (m_loadedPath == filePath) return;
+        m_loadedPath = filePath;
+        m_entries.clear();
+
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly)) return;
+        while (!f.atEnd()) {
+            const QByteArray line = f.readLine().trimmed();
+            if (line.isEmpty()) continue;
+            const QList<QByteArray> parts = line.split('\t');
+            if (parts.size() != 3) continue;
+            bool okSize = false;
+            bool okMtime = false;
+            const qulonglong size = parts[0].toULongLong(&okSize);
+            const qint64 mtime = parts[1].toLongLong(&okMtime);
+            if (!okSize || !okMtime) continue;
+            const QString path = QString::fromUtf8(QByteArray::fromPercentEncoding(parts[2]));
+            if (!path.isEmpty()) {
+                m_entries.insert(path, CachedDirSize{size, mtime});
+            }
+        }
+    }
+
+    void saveLocked(const QString& filePath) const {
+        QDir().mkpath(QFileInfo(filePath).absolutePath());
+        QSaveFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+        for (auto it = m_entries.constBegin(); it != m_entries.constEnd(); ++it) {
+            QByteArray line;
+            line.append(QByteArray::number(it.value().sizeBytes));
+            line.append('\t');
+            line.append(QByteArray::number(it.value().mtimeSec));
+            line.append('\t');
+            line.append(it.key().toUtf8().toPercentEncoding());
+            line.append('\n');
+            f.write(line);
+        }
+        f.commit();
+    }
+
+    QMutex m_mutex;
+    QString m_loadedPath;
+    QHash<QString, CachedDirSize> m_entries;
+};
+
+DirSizeStore& dirSizeStore() {
+    static DirSizeStore s_store;
+    return s_store;
+}
 
 QString globalDisplayPath(const std::filesystem::path& path) {
     const char* home = std::getenv("HOME");
@@ -614,7 +734,7 @@ QString FileSystemModel::findPrintfFormat() {
     return QStringLiteral("%y\t%s\t%T@\t%m\t%f\\0");
 }
 
-// разбор размера: "10m", "500k", "1.5g", "1024"
+// разбор размера: 10m, 500k, 1.5g, 1024
 static uintmax_t parseSizeBytes(const QString& str) {
     QString s = str.trimmed().toUpper();
     uintmax_t multiplier = 1;
@@ -670,17 +790,17 @@ static int calculateFuzzyScore(const QString& pattern, const QString& target) {
 
 struct SearchQuery {
     enum TermType {
-        MatchAll,      // "*"
-        DirOnly,       // "dir:", "folder:", "/"
-        FileOnly,      // "file:"
-        Extension,     // "ext:png,jpg"
-        SizeGreater,   // ">10m", "size:>10m"
-        SizeLess,      // "<500k", "size:<500k"
-        ExactPhrase,   // "\"exact phrase\""
-        Prefix,        // "^prefix"
-        Suffix,        // "suffix$"
-        Regex,         // "/pattern/"
-        Wildcard,      // "*.txt", "*test*"
+        MatchAll,      // *
+        DirOnly,       // dir:, folder:, /
+        FileOnly,      // file:
+        Extension,     // ext:png,jpg
+        SizeGreater,   // >10m, size:>10m
+        SizeLess,      // <500k, size:<500k
+        ExactPhrase,   // exact phrase
+        Prefix,        // ^prefix
+        Suffix,        // suffix$
+        Regex,         // /pattern/
+        Wildcard,      // *.txt, *test*
         TextOrFuzzy    // обычный текст
     };
 
@@ -709,7 +829,7 @@ struct SearchQuery {
         }
         q.isEmpty = false;
 
-        // разбиение по " | " или " or "
+        // разбиение по  |  или  or 
         static const QRegularExpression orSplitRx(R"(\s+(?:\||OR)\s+)", QRegularExpression::CaseInsensitiveOption);
         QStringList groupStrings = trimmed.split(orSplitRx);
 
@@ -966,6 +1086,11 @@ void FileSystemModel::applyFilterAndSort() {
             return QString::compare(a.item.filename, b.item.filename, Qt::CaseInsensitive) < 0;
         });
     } else {
+        // подтягиваем сохранённые на диске размеры каталогов до сортировки,
+        // чтобы при старте не ждать повторного подсчёта du
+        if (m_sortMode == 1) {
+            dirSizeStore().seedModelCache(m_allItems, m_dirSizeCache);
+        }
         // обычная сортировка каталога: сначала каталоги, затем по выбранному режиму
         std::sort(matches.begin(), matches.end(), [this](const ScoredItem& a, const ScoredItem& b) {
             if (a.item.isDirectory != b.item.isDirectory) {
@@ -1016,7 +1141,7 @@ qulonglong FileSystemModel::sortSizeOf(const FileItem& item) const {
 }
 
 // расширение без точки в нижнем регистре,
-// у «.bashrc» расширения нет, каталоги выше файлов и так
+// у .bashrc расширения нет, каталоги выше файлов и так
 QString FileSystemModel::sortTypeOf(const FileItem& item) const {
     if (item.isDirectory) return QString();
     const std::filesystem::path p(item.path);
@@ -1038,23 +1163,38 @@ static bool isVirtualKernelFsPath(const QString& path) {
 
 void FileSystemModel::ensureDirSizesForSort() {
     QStringList toScan;
+    QHash<QString, qint64> dirMtimes;
     for (const auto& item : m_displayedItems) {
         if (!item.isDirectory) continue;
         const QString key = QString::fromUtf8(item.path.c_str());
-        if (m_dirSizeCache.contains(key) || m_dirSizePending.contains(key)) continue;
+        if (m_dirSizePending.contains(key)) continue;
+
+        CachedDirSize cached;
+        if (dirSizeStore().lookup(key, cached)) {
+            m_dirSizeCache.insert(key, cached.sizeBytes);
+            // если каталог не менялся по mtime с прошлого скана, du не гоняем
+            if (item.modifiedTimestamp == 0 ||
+                cached.mtimeSec == static_cast<qint64>(item.modifiedTimestamp)) {
+                continue;
+            }
+        } else if (m_dirSizeCache.contains(key)) {
+            continue;
+        }
+
         m_dirSizePending.insert(key);
         toScan << key;
+        dirMtimes.insert(key, static_cast<qint64>(item.modifiedTimestamp));
     }
     if (toScan.isEmpty()) return;
 
     QPointer<FileSystemModel> self(this);
-    Core::Tasks::TaskManager::instance().poolForKind(QStringLiteral("io"))->start([self, toScan]() {
+    Core::Tasks::TaskManager::instance().poolForKind(QStringLiteral("io"))->start([self, toScan, dirMtimes]() {
         QHash<QString, qulonglong> results;
         // один du на пачку каталогов чтобы не плодить процессы
         // ключ x не переходит на другие файловые системы
         constexpr int kChunk = 256;
         for (int start = 0; start < toScan.size(); start += kChunk) {
-            QStringList args{QStringLiteral("-s"), QStringLiteral("-b"),
+            QStringList args{QStringLiteral("-s"), QStringLiteral("-B1"),
                              QStringLiteral("-x"), QStringLiteral("--")};
             for (int i = start; i < start + kChunk && i < toScan.size(); ++i) {
                 // du b дает кажущийся размер псевдофайлов и это ломает сортировку по размеру
@@ -1085,19 +1225,30 @@ void FileSystemModel::ensureDirSizesForSort() {
         for (const QString& key : toScan) {
             if (!results.contains(key)) results.insert(key, 0);
         }
-        QMetaObject::invokeMethod(qApp, [self, results]() {
+        QMetaObject::invokeMethod(qApp, [self, results, dirMtimes]() {
             if (!self) return;
-            self->applyDirSizes(results);
+            self->applyDirSizes(results, dirMtimes);
         }, Qt::QueuedConnection);
     });
 }
 
-void FileSystemModel::applyDirSizes(const QHash<QString, qulonglong>& sizes) {
+void FileSystemModel::applyDirSizes(const QHash<QString, qulonglong>& sizes,
+                                    const QHash<QString, qint64>& mtimes) {
+    bool sortChanged = false;
+    QHash<QString, CachedDirSize> diskUpdates;
     for (auto it = sizes.constBegin(); it != sizes.constEnd(); ++it) {
+        const auto existing = m_dirSizeCache.constFind(it.key());
+        if (existing == m_dirSizeCache.constEnd() || *existing != it.value()) {
+            sortChanged = true;
+        }
         m_dirSizeCache.insert(it.key(), it.value());
         m_dirSizePending.remove(it.key());
+        if (!isVirtualKernelFsPath(it.key())) {
+            diskUpdates.insert(it.key(), CachedDirSize{it.value(), mtimes.value(it.key(), 0)});
+        }
     }
-    if (m_sortMode == 1 && !m_displayedItems.empty()) {
+    dirSizeStore().updateBatch(diskUpdates);
+    if (sortChanged && m_sortMode == 1 && !m_displayedItems.empty()) {
         applyFilterAndSort();
     }
 }

@@ -8,6 +8,7 @@
 #include <QSplitter>
 #include <QPointer>
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QModelIndex>
 #include <QItemSelection>
@@ -91,6 +92,8 @@ private:
     bool m_preservingAnchor{false};
     QPoint m_dragStartPos;
     QPersistentModelIndex m_dragStartIndex;
+    QString m_lastLeftPressPath;
+    QElapsedTimer m_lastLeftPressTimer;
     int m_selectionAnchorRow{-1};
     std::filesystem::path m_selectionAnchorPath;
 
@@ -130,7 +133,7 @@ public:
     void refresh();
 
     // режим выбора файла (filechooserdialog): двойной клик/enter по файлу отдаёт
-    // сигналом filechosenrequested, диалог сам решает (портал или «open in»)
+    // сигналом filechosenrequested, диалог сам решает (портал или open in)
     void setFileChooseMode(bool enabled) { m_fileChooseMode = enabled; }
     // мультивыбор строк центральной колонки (портал multiple)
     void setMultiSelectEnabled(bool enabled);
@@ -206,7 +209,7 @@ public:
                                const std::filesystem::path& cwd);
 
     // сортировка для каждой папки отдельно (~/.config/atlifm/sorting.ini,
-    // или <каталог>/sorting.ini при atlifm_config_dir): папка и «режим|порядок»;
+    // или <каталог>/sorting.ini при atlifm_config_dir): папка и режим|порядок;
     // каждая колонка сортируется по своей папке (центр текущая, левая родителя)
     void applySortForDirectory(const std::filesystem::path& dir);
     void saveSortForCurrentDir();
@@ -241,7 +244,7 @@ public:
     void restoreMultiSelection(const std::unordered_set<std::string>& paths, const std::filesystem::path& focusItem);
     bool isCurrentSudo() const { return m_isCurrentSudo; }
     void setCurrentSudo(bool sudo);
-    // каталог, открытый через "sudo open": индикатор sudo горит только внутри него
+    // каталог, открытый через sudo open: индикатор sudo горит только внутри него
     const std::filesystem::path& sudoRoot() const { return m_sudoRoot; }
     void setSudoRoot(const std::filesystem::path& root) { m_sudoRoot = root; }
 
@@ -303,7 +306,7 @@ private:
     void openFile(const std::filesystem::path& path);
     // применяет сохранённую сортировку каталога к модели колонки; нет записи модель сохраняет текущий режим (sticky)
     void applySortToModel(const std::filesystem::path& dir, Models::FileSystemModel* model);
-    // синхронизирует подсветку «открытой папки» в родительской колонке: приглушённая подсветка через делегат, current index без выделения
+    // синхронизирует подсветку открытой папки в родительской колонке: приглушённая подсветка через делегат, current index без выделения
     void syncParentViewToCurrentDir();
 
     QStackedWidget* m_viewStack{nullptr};
@@ -314,12 +317,12 @@ private:
 
     QPushButton* m_sortButton{nullptr};
 
-    // пустое состояние центра при permission denied: подсказка поверх списка; «try to sudo open» кликабельна
+    // пустое состояние центра при permission denied: подсказка поверх списка; try to sudo open кликабельна
     QWidget* m_centerDeniedOverlay{nullptr};
     QLabel* m_centerDeniedHint{nullptr};
     QLabel* m_centerDeniedAction{nullptr};
     bool m_centerDeniedActionClickable{true};
-    // каталог, где sudo отказал листингом даже ему: оверлей «sudo can't open this folder» и не зовёт повторно
+    // каталог, где sudo отказал листингом даже ему: оверлей sudo can't open this folder и не зовёт повторно
     std::filesystem::path m_sudoDeniedDir;
 
     Models::FileSystemModel* m_parentModel{nullptr};

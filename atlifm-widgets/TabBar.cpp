@@ -12,9 +12,15 @@
 
 namespace Widgets {
 
+int EngineTabBar::preferredHeight(bool compact) {
+    const int base = compact ? 20 : kNormalHeight;
+    const int fmH = QFontMetrics(Theme::getMonospaceFont(compact ? 9 : 10)).height();
+    return std::max(base, fmH + (compact ? 6 : 12));
+}
+
 EngineTabBar::EngineTabBar(QWidget* parent)
     : QWidget(parent) {
-    setFixedHeight(kNormalHeight);
+    setFixedHeight(preferredHeight());
     setMouseTracking(true);
     setAcceptDrops(true);
 
@@ -91,7 +97,7 @@ void EngineTabBar::updateTabTitle(int index, const QString& title) {
 }
 
 QSize EngineTabBar::sizeHint() const {
-    return QSize(400, kNormalHeight);
+    return QSize(400, preferredHeight());
 }
 
 int EngineTabBar::tabIndexAt(const QPoint& pos) const {
@@ -115,11 +121,12 @@ std::vector<EngineTabBar::TabRect> EngineTabBar::calculateTabRects() const {
     int tabW = std::clamp(totalAvailW / std::max(1, nTabs), minTabW, 175);
     int x = -m_scrollOffset;
     int h = height();
+    const int closeSz = std::clamp(QFontMetrics(font()).height() - 2, 12, std::max(12, h - 8));
 
     for (size_t i = 0; i < m_tabs.size(); ++i) {
         TabRect tr;
         tr.fullRect = QRect(x, 0, tabW, h);
-        tr.closeButtonRect = QRect(x + tabW - 18, (h - 12) / 2, 12, 12);
+        tr.closeButtonRect = QRect(x + tabW - closeSz - 6, (h - closeSz) / 2, closeSz, closeSz);
         rects.push_back(tr);
         x += tabW;
     }
@@ -129,14 +136,15 @@ std::vector<EngineTabBar::TabRect> EngineTabBar::calculateTabRects() const {
 
 QRect EngineTabBar::plusButtonRect() const {
     auto rects = calculateTabRects();
+    const int btnW = std::max(30, height());
     if (rects.empty()) {
-        return QRect(0, 0, 30, height());
+        return QRect(0, 0, btnW, height());
     }
     int lastRight = rects.back().fullRect.right() + 1;
-    if (lastRight + 30 <= width()) {
-        return QRect(lastRight, 0, 30, height());
+    if (lastRight + btnW <= width()) {
+        return QRect(lastRight, 0, btnW, height());
     }
-    return QRect(width() - 30, 0, 30, height());
+    return QRect(width() - btnW, 0, btnW, height());
 }
 
 void EngineTabBar::ensureTabVisible(int index) {
@@ -235,8 +243,14 @@ void EngineTabBar::paintEvent(QPaintEvent* /*event*/) {
         int yMid = (tr.fullRect.height() + fm.ascent() - fm.descent()) / 2;
 
         painter.setPen(isActive ? TabActiveFg() : TabFg());
-        painter.drawText(textX, yMid, tabPrefix + icon);
-        textX += fm.horizontalAdvance(tabPrefix + icon);
+        painter.drawText(textX, yMid, tabPrefix);
+        textX += fm.horizontalAdvance(tabPrefix);
+        const QFont iconFont = Theme::getIconFont(tabFont);
+        const QFontMetrics iconFm(iconFont);
+        painter.setFont(iconFont);
+        painter.drawText(textX, yMid, icon);
+        textX += iconFm.horizontalAdvance(icon);
+        painter.setFont(tabFont);
 
         int availWidth = tr.closeButtonRect.left() - textX - 4;
         if (availWidth > 10) {

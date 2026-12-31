@@ -65,7 +65,7 @@ inline bool isInsideDir(const std::filesystem::path& p, const std::filesystem::p
 }
 
 // имя из встроенного приглашения (rename / new folder / new file): пустое, с '/',
-// с nul или "."/".." недопустимо; иначе ввод («../evil», «a/b») создал бы элемент
+// с nul или ./.. недопустимо; иначе ввод (../evil, a/b) создал бы элемент
 // вне текущего каталога или превратил rename в произвольный перенос
 QString validateItemName(const QString& name) {
     if (name.isEmpty()) return QStringLiteral("Name cannot be empty");
@@ -268,6 +268,9 @@ void MillerListView::keyPressEvent(QKeyEvent* event) {
 }
 
 void MillerListView::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) {
+        m_lastLeftPressPath.clear();
+    }
     if (event->button() == Qt::BackButton) {
         emit navigateHistoryBackRequested();
         event->accept();
@@ -307,6 +310,7 @@ void MillerListView::mousePressEvent(QMouseEvent* event) {
         QModelIndex idx = (inLeftGutter || inRightGutter) ? QModelIndex() : indexAt(event->pos());
 
         if (!idx.isValid()) {
+            m_lastLeftPressPath.clear();
             // клик по пустому месту или gutter запускает выделение рамкой
             m_isRubberBanding = true;
             m_dragMode = DragMode::BoxSelect;
@@ -327,6 +331,13 @@ void MillerListView::mousePressEvent(QMouseEvent* event) {
             }
             event->accept();
             return;
+        }
+
+        if (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier)) {
+            m_lastLeftPressPath.clear();
+        } else {
+            m_lastLeftPressPath = idx.data(Models::FileSystemModel::PathRole).toString();
+            m_lastLeftPressTimer.restart();
         }
 
         // shift+click: детерминированный выбор от anchor; press и release обрабатываем сами
@@ -444,10 +455,19 @@ void MillerListView::mousePressEvent(QMouseEvent* event) {
 
 void MillerListView::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
-        QModelIndex idx = indexAt(event->pos());
-        if (idx.isValid()) {
+        const bool inLeftGutter = (event->pos().x() < 16);
+        const bool inRightGutter = (event->pos().x() >= viewport()->width() - 18);
+        const QModelIndex idx = (inLeftGutter || inRightGutter) ? QModelIndex() : indexAt(event->pos());
+        const bool hasMod = (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier));
+        const QString pathStr = idx.isValid() ? idx.data(Models::FileSystemModel::PathRole).toString() : QString();
+        const bool sameItemDoubleClick =
+            !hasMod && !pathStr.isEmpty()
+            && !m_lastLeftPressPath.isEmpty() && pathStr == m_lastLeftPressPath
+            && m_lastLeftPressTimer.isValid()
+            && !m_lastLeftPressTimer.hasExpired(QApplication::doubleClickInterval());
+        if (sameItemDoubleClick) {
+            m_lastLeftPressPath.clear();
             bool isDir = idx.data(Models::FileSystemModel::IsDirRole).toBool();
-            QString pathStr = idx.data(Models::FileSystemModel::PathRole).toString();
             std::filesystem::path p(pathStr.toUtf8().toStdString());
             if (isDir) {
                 emit enterDirectoryRequested(p);
@@ -457,6 +477,10 @@ void MillerListView::mouseDoubleClickEvent(QMouseEvent* event) {
             event->accept();
             return;
         }
+        // первый клик был по другому элементу, пустому месту или с модификатором:
+        // трактуем клик как обычный одиночный и не отдаём в QListView::mouseDoubleClickEvent
+        mousePressEvent(event);
+        return;
     }
     QListView::mouseDoubleClickEvent(event);
 }
@@ -597,6 +621,7 @@ std::vector<std::filesystem::path> MillerListView::dragOutPaths(const QModelInde
 }
 
 void MillerListView::startDragOut(const std::vector<std::filesystem::path>& paths) {
+    m_lastLeftPressPath.clear();
     if (paths.empty()) return;
     QDrag* drag = Dnd::DragDropHandler::createDrag(paths, this);
     if (drag) {
@@ -822,7 +847,7 @@ void MillerViewContainer::setupUi() {
     m_centerStack->setMinimumWidth(160);
     m_centerStack->addWidget(m_centerView);
 
-    // пустой центр при permission denied: подсказка поверх списка; «try to sudo open»
+    // пустой центр при permission denied: подсказка поверх списка; try to sudo open
     // кликабельна (sudo open этого каталога), остальное прозрачна для мыши
     m_centerDeniedOverlay = new QWidget(m_centerView->viewport());
     auto deniedLay = new QVBoxLayout(m_centerDeniedOverlay);
@@ -870,7 +895,7 @@ void MillerViewContainer::setupUi() {
     // после восстановления layout колонки держим ровно сохранённой ширины,
     // пока пользователь сам не потянет рукоятку. иначе первый resize от wm
     // мог применить ширины к промежуточному размеру окна а следующий
-    // пропорционально растянуть их и снова получить «не ту» раскладку.
+    // пропорционально растянуть их и снова получить не ту раскладку.
     connect(m_splitter, &QSplitter::splitterMoved, this, [this]() {
         m_exactInitialWidths = false;
         m_initialSizesApplied = true;
@@ -1191,9 +1216,17 @@ void MillerViewContainer::setupUi() {
 
         std::vector<std::filesystem::path> sel;
         if (idx.isValid()) {
-            QString pathStr = idx.data(Models::FileSystemModel::PathRole).toString();
-            if (!pathStr.isEmpty()) {
-                sel.push_back(std::filesystem::path(pathStr.toUtf8().toStdString()));
+            if (auto* sm = m_parentView->selectionModel(); sm && sm->isSelected(idx)) {
+                for (const auto& sidx : sm->selectedIndexes()) {
+                    const QString pStr = sidx.data(Models::FileSystemModel::PathRole).toString();
+                    if (!pStr.isEmpty()) sel.push_back(toFs(pStr));
+                }
+            }
+            if (sel.empty()) {
+                QString pathStr = idx.data(Models::FileSystemModel::PathRole).toString();
+                if (!pathStr.isEmpty()) {
+                    sel.push_back(std::filesystem::path(pathStr.toUtf8().toStdString()));
+                }
             }
             m_parentDelegate->setContextMenuRow(idx.row());
             m_parentView->viewport()->update();
@@ -1256,6 +1289,15 @@ void MillerViewContainer::setupUi() {
                 auto rel = std::filesystem::relative(target, parentDir, ec);
                 QApplication::clipboard()->setText(QString::fromUtf8(rel.c_str()));
             }
+        });
+        connect(menu, &TuiContextMenu::renameRequested, this, [this, sel, parentDir]() {
+            if (sel.empty()) return;
+            if (tryPluginOverrideWith("rename", sel, parentDir)) return;
+            if (sel.size() > 1) {
+                emit bulkRenameRequested(sel);
+                return;
+            }
+            renamePath(sel.front());
         });
         connect(menu, &TuiContextMenu::bookmarkRequested, this, [this, sel, parentDir]() {
             if (tryPluginOverrideWith("bookmark", sel, parentDir)) return;
@@ -1407,7 +1449,7 @@ void MillerViewContainer::syncParentViewToCurrentDir() {
                             QItemSelectionModel::NoUpdate);
     }
     // каталог грузится асинхронно: модель уже отрисовалась со старым highlight; без update()
-    // подсветка «открытой папки» появлялась бы лишь при наведении мыши
+    // подсветка открытой папки появлялась бы лишь при наведении мыши
     m_parentView->viewport()->update();
 }
 
@@ -1471,7 +1513,7 @@ void MillerViewContainer::restoreMultiSelection(const std::unordered_set<std::st
 }
 
 namespace {
-// сортировка для каждой папки: каталог и «режим|порядок» (0=name, 1=size, 2=date,
+// сортировка для каждой папки: каталог и режим|порядок (0=name, 1=size, 2=date,
 // 3=type; 1=по возрастанию, 0=по убыванию). плоский ~/.config/atlifm/sorting.ini
 // (qsettings, ключ = канонический путь в процентном кодировании: слэши в ключах
 // qsettings разделители групп, а путь начинается со слэша). при atlifm_config_dir
@@ -1579,7 +1621,7 @@ void MillerViewContainer::setDirectory(const std::filesystem::path& path, const 
         m_lastKnownRow = 0;
     }
 
-    // индикатор sudo только внутри каталога, открытого через "sudo open" (m_sudoroot),
+    // индикатор sudo только внутри каталога, открытого через sudo open (m_sudoroot),
     // либо там, где чтение реально требует root (restricted)
     const bool insideSudoRoot = !m_sudoRoot.empty() && isInsideDir(m_currentDir, m_sudoRoot);
     const bool isRestricted = (::access(m_currentDir.c_str(), R_OK | X_OK) != 0);
@@ -1617,7 +1659,7 @@ void MillerViewContainer::setDirectory(const std::filesystem::path& path, const 
     }
     m_centerView->setFocus();
 
-    // пока грузится новый каталог, старая подсказка «permission denied» не должна
+    // пока грузится новый каталог, старая подсказка permission denied не должна
     // висеть; loadingfinished решит заново (updatecenterdeniedoverlay)
     if (m_centerDeniedOverlay) m_centerDeniedOverlay->hide();
 
@@ -1718,7 +1760,7 @@ std::vector<std::filesystem::path> MillerViewContainer::currentEntries() const {
 
     // палитра может открыться до асинхронной загрузки модели или в момент,
     // когда m_currentdir ещё не выставлен. читаем каталог напрямую, иначе
-    // поиск показывает "no entries" в непустой папке.
+    // поиск показывает no entries в непустой папке.
     std::filesystem::path scanDir = m_currentDir;
     if (scanDir.empty()) scanDir = m_centerModel->currentDirectory();
     if (scanDir.empty()) return entries;
@@ -1778,7 +1820,7 @@ void MillerViewContainer::resetSortToDefault() {
 }
 
 namespace {
-// меню сортировки в стиле tui: строка «· name» и отдельная кнопка инверсии «⇅» у каждого
+// меню сортировки в стиле tui: строка · name и отдельная кнопка инверсии ⇅ у каждого
 // пункта; прямой порядок подсвечен зелёным (accent/accentfg), инверсный синим (sapphire/base)
 class SortMenuPart : public QLabel {
 public:
@@ -2267,7 +2309,7 @@ bool MillerViewContainer::eventFilter(QObject* watched, QEvent* event) {
     if (m_centerView && watched == m_centerView->viewport() && event->type() == QEvent::Resize) {
         positionCenterDeniedOverlay();
     }
-    // клик по «try to sudo open» поверх пустого списка = sudo open каталога;
+    // клик по try to sudo open поверх пустого списка = sudo open каталога;
     // если система уже отказала sudo для этого каталога, клик проглатываем
     if (watched == m_centerDeniedAction && event->type() == QEvent::MouseButtonPress) {
         auto* me = static_cast<QMouseEvent*>(event);
@@ -2383,7 +2425,7 @@ void MillerViewContainer::applyResponsiveSizes() {
 
     // комфортная раскладка при первом показе. сохранённую раскладку
     // применяем на каждом изменении размера, пока пользователь не потянул
-    // рукоятку: так промежуточный размер окна от wm не «замораживает»
+    // рукоятку: так промежуточный размер окна от wm не замораживает
     // неправильные ширины после рестарта.
     if ((m_exactInitialWidths || !m_initialSizesApplied) && total >= 460) {
         m_initialSizesApplied = true;
@@ -2889,6 +2931,31 @@ void MillerViewContainer::copyPaths(int mode) {
 
 void MillerViewContainer::renameCurrent() {
     if (m_archiveSelectionActive) return;
+    // если фокус в левой (родительской) колонке, переименовываем выбранное там
+    if (m_parentView && m_parentView->hasFocus()) {
+        std::vector<std::filesystem::path> sel;
+        if (auto* sm = m_parentView->selectionModel()) {
+            for (const auto& idx : sm->selectedIndexes()) {
+                const QString pathStr = idx.data(Models::FileSystemModel::PathRole).toString();
+                if (!pathStr.isEmpty()) sel.push_back(toFs(pathStr));
+            }
+        }
+        if (sel.empty() && m_parentView->currentIndex().isValid()) {
+            const QString pathStr = m_parentView->currentIndex().data(Models::FileSystemModel::PathRole).toString();
+            if (!pathStr.isEmpty()) sel.push_back(toFs(pathStr));
+        }
+        if (sel.empty()) return;
+
+        const auto parentDir = m_currentDir.has_parent_path() ? m_currentDir.parent_path() : m_currentDir;
+        if (tryPluginOverrideWith("rename", sel, parentDir)) return;
+        if (sel.size() > 1) {
+            emit bulkRenameRequested(sel);
+            return;
+        }
+        renamePath(sel.front());
+        return;
+    }
+
     if (tryPluginOverride("rename")) return;
     auto sel = selectedPaths();
     if (sel.empty()) return;
@@ -2945,8 +3012,24 @@ void MillerViewContainer::applyBulkRenames(
             const QString error = errors.join(QChar('\n'));
             QMetaObject::invokeMethod(qApp, [self, cancelled, error, moved, firstTarget]() {
                 if (!self) return;
-                if (!moved.empty()) self->selectPathAfterRefresh(firstTarget);
-                self->refresh();
+                std::filesystem::path renamedCurrentTarget;
+                if (!self->m_currentDir.empty()) {
+                    for (const auto& item : moved) {
+                        if (item.src == self->m_currentDir) {
+                            renamedCurrentTarget = item.dest;
+                            break;
+                        }
+                    }
+                }
+                if (!renamedCurrentTarget.empty()) {
+                    self->setDirectory(renamedCurrentTarget);
+                } else {
+                    if (!moved.empty() && !self->m_currentDir.empty() &&
+                        firstTarget.parent_path() == self->m_currentDir) {
+                        self->selectPathAfterRefresh(firstTarget);
+                    }
+                    self->refresh();
+                }
                 if (!moved.empty()) {
                     self->messageEmitted(QString("Renamed %1 items").arg(moved.size()));
                 }
@@ -2990,12 +3073,24 @@ void MillerViewContainer::renamePath(const std::filesystem::path& oldPath) {
             return;
         }
 
+        std::error_code normEc;
+        const auto canonOld = std::filesystem::weakly_canonical(oldPath, normEc);
+        const auto normOld = normEc ? oldPath : canonOld;
+        const auto canonOldParent = std::filesystem::weakly_canonical(oldPath.parent_path(), normEc);
+        const auto normOldParent = normEc ? oldPath.parent_path() : canonOldParent;
+        const bool renamedCurrentDir = !m_currentDir.empty() && (normOld == m_currentDir);
+        const bool inCenterDir = !m_currentDir.empty() && (normOldParent == m_currentDir);
+
         QString err;
         if (Core::XdgUtils::moveItem(oldPath, newPath, err)) {
             Core::UndoManager::instance().recordMove(oldPath, newPath, {}, "Rename");
-            // правило 3a: фокусируем переименованную цель после асинхронного пересканирования
-            selectPathAfterRefresh(newPath);
-            refresh();
+            if (renamedCurrentDir) {
+                setDirectory(newPath);
+            } else {
+                // правило 3a: фокусируем переименованную цель только если она в центре
+                if (inCenterDir) selectPathAfterRefresh(newPath);
+                refresh();
+            }
             emit messageEmitted("Renamed");
         } else {
             TuiConfirmPopup::alert(this, "Rename Error", err);
@@ -3024,12 +3119,13 @@ void MillerViewContainer::trashPaths(const std::vector<std::filesystem::path>& s
         }
     }
 
-    // если элементы уже в корзине или в каталоге без прав на запись например /mnt
-    // то перемещение в корзину невозможно и сразу запускаем постоянное удаление
-    bool mustDeletePermanently = Core::XdgUtils::isInsideTrash(m_currentDir);
+    // если элементы в корзине, на отсоединяемом накопителе или в каталоге без прав на запись,
+    // то перемещение в корзину пропускаем и сразу запускаем постоянное удаление
+    bool mustDeletePermanently = Core::XdgUtils::isInsideTrash(m_currentDir) ||
+                                 Core::XdgUtils::isOnRemovableStorage(m_currentDir);
     if (!mustDeletePermanently) {
         for (const auto& p : sel) {
-            if (Core::XdgUtils::isInsideTrash(p)) {
+            if (Core::XdgUtils::isInsideTrash(p) || Core::XdgUtils::isOnRemovableStorage(p)) {
                 mustDeletePermanently = true;
                 break;
             }
@@ -3134,12 +3230,14 @@ void MillerViewContainer::deletePathsPermanently(const std::vector<std::filesyst
         }
     }
 
-    bool confirmed = TuiConfirmPopup::ask(this, "",
-        "Delete?",
-        "Yes", "No", true);
-    if (!confirmed) {
-        emit messageEmitted(QString());
-        return;
+    if (Theme::uiConfig().confirmPermanentDelete) {
+        bool confirmed = TuiConfirmPopup::ask(this, "",
+            "Delete?",
+            "Yes", "No", true);
+        if (!confirmed) {
+            emit messageEmitted(QString());
+            return;
+        }
     }
 
     // проверяем требуются ли root привилегии для удаления
@@ -3176,7 +3274,7 @@ void MillerViewContainer::deletePathsPermanently(const std::vector<std::filesyst
                 const bool cancelled = ctx.cancelled();
 
                 // при отмене часть файлов уже могла быть удалена. считаем
-                // фактический результат и не пишем «delete cancelled», если
+                // фактический результат и не пишем delete cancelled, если
                 // удаление все таки прошло
                 size_t removed = 0;
                 for (const auto& p : sel) {
@@ -3278,8 +3376,7 @@ void MillerViewContainer::compressSelection(const QString& format) {
 
 void MillerViewContainer::extractHere() {
     if (tryPluginOverride("extract_here")) return;
-    // extract here: файлы архива прямо в текущую папку (как в nautilus/dolphin),
-    // т.к. пункт называется «here», подпапка с именем архива не создаётся
+    // распаковка в подпапку с именем архива
     extractSelectionInto(m_currentDir);
 }
 
@@ -3298,16 +3395,18 @@ void MillerViewContainer::extractArchiveInto(const std::filesystem::path& archiv
     // фон: bsdtar/7z ждут бесконечно, не фризим gui; по завершении выбираем цель,
     // если она в текущем каталоге
     std::filesystem::path arc = archive;
+    const std::filesystem::path targetDir =
+        destDir / Core::XdgUtils::archiveExtractDirName(arc);
     emit messageEmitted("Extracting...");
     QPointer<MillerViewContainer> self(this);
     Core::Tasks::TaskManager::instance().submit(
         QString("Extract %1").arg(QString::fromUtf8(arc.filename().c_str())),
         QStringLiteral("io"),
-        [self, arc, destDir](Core::Tasks::TaskContext& ctx) mutable {
+        [self, arc, targetDir](Core::Tasks::TaskContext& ctx) mutable {
             if (ctx.cancelled()) return;
             QString err;
             std::filesystem::path actualDest;
-            const bool exOk = Core::XdgUtils::extractArchive(arc, destDir, err, &actualDest,
+            const bool exOk = Core::XdgUtils::extractArchive(arc, targetDir, err, &actualDest,
                                                              ctx.cancelToken());
             if (exOk) {
                 ctx.log(QStringLiteral("extracted to %1").arg(QString::fromUtf8(actualDest.c_str())));

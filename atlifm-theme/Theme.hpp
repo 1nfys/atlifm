@@ -404,7 +404,9 @@ struct UiConfig {
     bool searchHidden{true};
     bool searchIgnored{false};
     int searchMaxResults{1500};
+    bool confirmPermanentDelete{true};
     QString fontFamily;
+    QString iconFontFamily;
     int fontSize{13};
     int fontPointSize{10};
     bool firstRun{true};
@@ -521,8 +523,17 @@ inline void applyAppThemeConf(PaletteDefinition& p) {
             if (ok && count >= 100 && count <= 20000) uiConfig().searchMaxResults = count;
             continue;
         }
+        if (key == "confirm_permanent_delete") {
+            const QString v = val.toLower();
+            uiConfig().confirmPermanentDelete = (v != "false" && v != "0" && v != "off" && v != "no");
+            continue;
+        }
         if (key == "font_family") {
             uiConfig().fontFamily = val;
+            continue;
+        }
+        if (key == "icon_font") {
+            uiConfig().iconFontFamily = val;
             continue;
         }
         if (key == "font_size") {
@@ -633,7 +644,7 @@ inline void reloadPalette() {
 
 // только моноширинные шрифты (без утечки системных serif/sans),
 // семейство кэшируется, чтобы не запрашивать qfontdatabase при каждой отрисовке делегата
-inline QFont getMonospaceFont(int pointSize = 10, QFont::Weight weight = QFont::Normal) {
+inline QString resolvedDefaultMonoFamily() {
     static const QString s_resolvedFamily = []() -> QString {
         const QStringList available = QFontDatabase::families();
         const QStringList preferredFamilies = {
@@ -651,12 +662,38 @@ inline QFont getMonospaceFont(int pointSize = 10, QFont::Weight weight = QFont::
         }
         return QString();
     }();
+    return s_resolvedFamily;
+}
 
+// разбор font_family (одно имя или список) с фолбэком на nerd-шрифт
+inline QStringList parseFontFamilies(const QString& raw) {
+    QStringList out;
+    const QStringList parts = raw.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (QString fam : parts) {
+        fam = fam.trimmed();
+        fam.remove(QLatin1Char('"'));
+        fam.remove(QLatin1Char('\''));
+        fam.remove(QLatin1Char('%'));
+        if (!fam.isEmpty() && !out.contains(fam)) {
+            out.append(fam);
+        }
+    }
+    const QString fallback = resolvedDefaultMonoFamily();
+    if (!fallback.isEmpty() && !out.contains(fallback)) {
+        out.append(fallback);
+    }
+    if (!out.contains(QStringLiteral("monospace"))) {
+        out.append(QStringLiteral("monospace"));
+    }
+    return out;
+}
+
+inline QFont getMonospaceFont(int pointSize = 10, QFont::Weight weight = QFont::Normal) {
     QFont font;
     if (!uiConfig().fontFamily.isEmpty()) {
-        font.setFamily(uiConfig().fontFamily);
-    } else if (!s_resolvedFamily.isEmpty()) {
-        font.setFamily(s_resolvedFamily);
+        font.setFamilies(parseFontFamilies(uiConfig().fontFamily));
+    } else if (!resolvedDefaultMonoFamily().isEmpty()) {
+        font.setFamilies({resolvedDefaultMonoFamily(), QStringLiteral("monospace")});
     } else {
         font.setStyleHint(QFont::Monospace);
         font.setFamily("monospace");
@@ -664,15 +701,30 @@ inline QFont getMonospaceFont(int pointSize = 10, QFont::Weight weight = QFont::
 
     // прямые тексты qpainter (делегат, таббар, закладки) не ловят qss размер шрифта
     // масштабируем их пропорционально font size (10 это дефолт или font size=13)
-    int effectiveSize = pointSize;
-    if (uiConfig().fontPointSize != 10) {
-        effectiveSize = std::max(4, (pointSize * uiConfig().fontPointSize + 5) / 10);
+    if (uiConfig().fontSize != 13) {
+        const double scale = static_cast<double>(uiConfig().fontSize) / 13.0;
+        font.setPointSizeF(std::max(4.0, pointSize * scale));
+    } else {
+        font.setPointSize(pointSize);
     }
-    font.setPointSize(effectiveSize);
     font.setWeight(weight);
     font.setStyleStrategy(QFont::PreferAntialias);
     font.setHintingPreference(QFont::PreferFullHinting);
     return font;
+}
+
+// шрифт чисто для иконок чтобы кастомный шрифт их не ломал
+inline QFont getIconFont(const QFont& baseFont) {
+    QFont iconFont = baseFont;
+    if (!uiConfig().iconFontFamily.trimmed().isEmpty()) {
+        iconFont.setFamilies(parseFontFamilies(uiConfig().iconFontFamily));
+    } else {
+        const QString mono = resolvedDefaultMonoFamily();
+        if (!mono.isEmpty()) {
+            iconFont.setFamilies({mono, QStringLiteral("monospace")});
+        }
+    }
+    return iconFont;
 }
 
 // плотная непрозрачная таблица стилей (сохраняет точную раскладку виджетов tui)
@@ -722,15 +774,18 @@ inline QString getApplicationStyleSheet() {
 
     QString fontFamilyCss;
     {
-        QString family = uiConfig().fontFamily.trimmed();
-        family.remove(QLatin1Char('"'));
-        family.remove(QLatin1Char('%'));
-        if (family.isEmpty()) {
+        if (uiConfig().fontFamily.trimmed().isEmpty()) {
             fontFamilyCss = QStringLiteral(
                 "\"JetBrainsMono Nerd Font\", \"JetBrainsMono NF\", "
                 "\"DejaVu Sans Mono\", monospace");
         } else {
-            fontFamilyCss = QStringLiteral("\"%1\", monospace").arg(family);
+            QStringList quoted;
+            for (const QString& fam : parseFontFamilies(uiConfig().fontFamily)) {
+                quoted.append(fam == QLatin1String("monospace")
+                                  ? fam
+                                  : QStringLiteral("\"%1\"").arg(fam));
+            }
+            fontFamilyCss = quoted.join(QStringLiteral(", "));
         }
     }
 

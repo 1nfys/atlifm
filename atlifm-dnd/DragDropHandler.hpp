@@ -22,7 +22,7 @@ public:
     static Qt::DropAction effectiveAction(const QDropEvent* event);
     static void acceptDrag(QDropEvent* event);
 
-    // создаёт pixmap превью перетаскивания: тёмный бейдж терминала "📄 [x items selected]"
+    // создаёт pixmap превью перетаскивания: тёмный бейдж терминала 📄 [x items selected]
     static QPixmap createDragPixmap(size_t itemCount, const QString& firstItemName);
 
     // проверяет, что событие сброса содержит допустимый файл, uri, изображение или веб данные

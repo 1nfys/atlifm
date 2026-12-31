@@ -12,6 +12,7 @@
 #include <QDropEvent>
 #include <QTimer>
 #include <QSet>
+#include <QPointer>
 #include <filesystem>
 #include <atomic>
 #include <memory>
@@ -25,10 +26,16 @@ class ArchiveModel;
 
 namespace Widgets {
 
+enum class ConflictAction {
+    Replace,
+    Skip,
+    AddIndex
+};
+
 struct ConflictItem {
     std::filesystem::path source;
     std::filesystem::path dest;
-    bool replace{true};
+    ConflictAction action{ConflictAction::Replace};
 };
 
 class CodeEditorWithLineNumbers;
@@ -150,6 +157,7 @@ private:
 
     // виджет разрешения конфликтов
     ConflictResolverWidget* m_conflictResolver{nullptr};
+    QPointer<QWidget> m_preConflictFocus;
 
     struct CachedImageEntry {
         std::filesystem::path path;

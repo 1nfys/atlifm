@@ -1,8 +1,114 @@
 #include "Icons.hpp"
 #include "../atlifm-theme/Theme.hpp"
 #include <algorithm>
+#include <QFile>
+#include <QHash>
+#include <QTextStream>
 
 namespace Icons {
+
+struct CustomIconEntry {
+    QString glyph;
+    QColor color;
+};
+
+struct CustomIconsMap {
+    bool loaded{false};
+    QHash<QString, CustomIconEntry> dirs;
+    QHash<QString, CustomIconEntry> files;
+    QHash<QString, CustomIconEntry> exts;
+};
+
+static CustomIconsMap& customIconsState() {
+    static CustomIconsMap s_state;
+    return s_state;
+}
+
+static void loadCustomIconsIfNeeded() {
+    auto& state = customIconsState();
+    if (state.loaded) return;
+    state.loaded = true;
+    state.dirs.clear();
+    state.files.clear();
+    state.exts.clear();
+
+    const QString dir = Theme::configDir();
+    if (dir.isEmpty()) return;
+    QFile file(dir + QStringLiteral("/icons.conf"));
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+
+    QTextStream in(&file);
+    while (!in.atEnd()) {
+        const QString line = in.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        const QString lhs = line.left(eq).trimmed();
+        const int colon = lhs.indexOf(QLatin1Char(':'));
+        if (colon <= 0) continue;
+        const QString scope = lhs.left(colon).trimmed().toLower();
+        const QString key = lhs.mid(colon + 1).trimmed();
+        if (key.isEmpty()) continue;
+
+        const QString rhs = line.mid(eq + 1).trimmed();
+        if (rhs.isEmpty()) continue;
+        const QStringList parts = rhs.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        CustomIconEntry entry;
+        entry.glyph = parts.first();
+        if (parts.size() >= 2) {
+            const QColor c(parts[1]);
+            if (c.isValid()) entry.color = c;
+        }
+        if (scope == QLatin1String("dir")) {
+            state.dirs.insert(key, entry);
+        } else if (scope == QLatin1String("file")) {
+            state.files.insert(key, entry);
+        } else if (scope == QLatin1String("ext")) {
+            state.exts.insert(key.toLower(), entry);
+        }
+    }
+}
+
+static bool applyCustomIcon(const QHash<QString, CustomIconEntry>& map,
+                            const QString& key, const QColor& fallbackColor,
+                            IconInfo& out) {
+    const auto it = map.constFind(key);
+    if (it == map.constEnd()) return false;
+    out.glyph = it->glyph;
+    out.color = it->color.isValid() ? it->color : fallbackColor;
+    return true;
+}
+
+void reloadCustomIcons() {
+    customIconsState().loaded = false;
+    loadCustomIconsIfNeeded();
+}
+
+QString resolveBookmarkGlyph(const QString& title,
+                             const std::filesystem::path& path,
+                             const QString& fallbackGlyph) {
+    loadCustomIconsIfNeeded();
+    const auto& dirs = customIconsState().dirs;
+    const auto find = [&](const QString& key) -> QString {
+        const auto it = dirs.constFind(key);
+        return it != dirs.constEnd() ? it->glyph : QString();
+    };
+    if (!title.isEmpty()) {
+        if (QString g = find(title); !g.isEmpty()) return g;
+        if (QString g = find(title.toLower()); !g.isEmpty()) return g;
+    }
+    if (!path.empty()) {
+        const QString fname = QString::fromUtf8(path.filename().c_str());
+        if (!fname.isEmpty()) {
+            if (QString g = find(fname); !g.isEmpty()) return g;
+            if (QString g = find(fname.toLower()); !g.isEmpty()) return g;
+        }
+    }
+    if (fallbackGlyph == QStringLiteral("\uf0a0")) {
+        if (QString g = find(QStringLiteral("drive")); !g.isEmpty()) return g;
+    }
+    return fallbackGlyph;
+}
 
 struct PresetIcon {
     const char* glyph;
@@ -753,10 +859,14 @@ inline const std::unordered_map<std::string_view, PresetIcon>& getPresetExts() {
 IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
                  bool isSymlink, bool isOpen,
                  std::optional<bool> isExecutableHint) {
+    loadCustomIconsIfNeeded();
+    const auto& custom = customIconsState();
     using namespace Theme::Colors;
+    IconInfo customOut;
 
     // ссылка
     if (isSymlink) {
+        if (applyCustomIcon(custom.files, QStringLiteral("symlink"), Teal(), customOut)) return customOut;
         return IconInfo{Glyph::FileSymlink, Teal()};
     }
 
@@ -766,6 +876,10 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
                    [](unsigned char c) { return std::tolower(c); });
 
     if (isDirectory) {
+        const QString qName = QString::fromStdString(filename);
+        const QString qLower = QString::fromStdString(lowerFilename);
+        if (applyCustomIcon(custom.dirs, qName, Blue(), customOut)) return customOut;
+        if (applyCustomIcon(custom.dirs, qLower, Blue(), customOut)) return customOut;
         if (lowerFilename == "tmp") {
             return IconInfo{Glyph::StickyPin, Yellow()};
         }
@@ -779,9 +893,29 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
         }
 
         if (isOpen) {
+            if (applyCustomIcon(custom.dirs, QStringLiteral("open"), Blue(), customOut)) return customOut;
+            if (applyCustomIcon(custom.dirs, QStringLiteral("default"), Blue(), customOut)) return customOut;
             return IconInfo{Glyph::FolderOpen, Blue()};
         }
+        if (applyCustomIcon(custom.dirs, QStringLiteral("default"), Blue(), customOut)) return customOut;
         return IconInfo{Glyph::FolderClosed, Blue()};
+    }
+
+    const QString qName = QString::fromStdString(filename);
+    const QString qLower = QString::fromStdString(lowerFilename);
+    if (applyCustomIcon(custom.files, qName, Text(), customOut)) return customOut;
+    if (applyCustomIcon(custom.files, qLower, Text(), customOut)) return customOut;
+
+    std::string ext = path.extension().string();
+    if (!ext.empty() && ext.front() == '.') {
+        ext = ext.substr(1);
+    }
+    std::string lowerExt = ext;
+    std::transform(lowerExt.begin(), lowerExt.end(), lowerExt.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
+    if (!lowerExt.empty()) {
+        if (applyCustomIcon(custom.exts, QString::fromStdString(lowerExt), Text(), customOut)) return customOut;
     }
 
     const auto& presetFiles = getPresetFiles();
@@ -792,14 +926,6 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
         return IconInfo{QString::fromUtf8(it->second.glyph), QColor(it->second.colorHex)};
     }
 
-    std::string ext = path.extension().string();
-    if (!ext.empty() && ext.front() == '.') {
-        ext = ext.substr(1);
-    }
-    std::string lowerExt = ext;
-    std::transform(lowerExt.begin(), lowerExt.end(), lowerExt.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-
     const auto& presetExts = getPresetExts();
     if (!lowerExt.empty()) {
         if (auto it = presetExts.find(lowerExt); it != presetExts.end()) {
@@ -809,11 +935,13 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
 
     // исполняемые файлы
     if (lowerExt == "sh" || lowerExt == "bin" || lowerExt == "appimage") {
+        if (applyCustomIcon(custom.files, QStringLiteral("exec"), Green(), customOut)) return customOut;
         return IconInfo{Glyph::Executable, Green()};
     }
 
     if (isExecutableHint.has_value()) {
         if (*isExecutableHint) {
+            if (applyCustomIcon(custom.files, QStringLiteral("exec"), Green(), customOut)) return customOut;
             return IconInfo{Glyph::Executable, Green()};
         }
     } else {
@@ -823,12 +951,14 @@ IconInfo getIcon(const std::filesystem::path& path, bool isDirectory,
             using perms = std::filesystem::perms;
             bool isExec = (status.permissions() & (perms::owner_exec | perms::group_exec | perms::others_exec)) != perms::none;
             if (isExec) {
+                if (applyCustomIcon(custom.files, QStringLiteral("exec"), Green(), customOut)) return customOut;
                 return IconInfo{Glyph::Executable, Green()};
             }
         }
     }
 
     // дефолтный файл
+    if (applyCustomIcon(custom.files, QStringLiteral("default"), Text(), customOut)) return customOut;
     return IconInfo{Glyph::FileDefault, Text()};
 }
 

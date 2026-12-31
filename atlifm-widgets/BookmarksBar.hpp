@@ -72,6 +72,7 @@ private slots:
 private:
     void setupUi();
     void populateItems();
+    void mountDrive(const QString& devicePath, bool openInNewTab);
     void unmountDrive(const std::filesystem::path& path);
 
     BookmarksListWidget* m_listWidget{nullptr};
@@ -87,6 +88,7 @@ private:
     QSocketNotifier* m_mountNotifier{nullptr};
     QTimer* m_mountDebounceTimer{nullptr};
     QTimer* m_mountPollTimer{nullptr};
+    QByteArray m_lastProcSnapshot;
 };
 
 }

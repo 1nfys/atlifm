@@ -220,8 +220,8 @@ void PropertiesDialog::setupUi() {
     diskLayout->setSpacing(8);
     diskLayout->addWidget(makeSectionHeader(QStringLiteral("DISK USAGE"), m_diskUsageGroup));
 
-    // строка статуса скана над консолью: чип «scanning [бар] nn%» и вплотную
-    // к нему чип «needed sudo» + настоящее поле пароля (резерв, когда полкит
+    // строка статуса скана над консолью: чип scanning [бар] nn% и вплотную
+    // к нему чип needed sudo + настоящее поле пароля (резерв, когда полкит
     // недоступен или отказал; в норме пароль спрашивает системный диалог pkexec)
     // живёт отдельным виджетом рядом с полосой прогресса, по умолчанию скрыта
     m_diskStatusRow = new QWidget(m_diskUsageGroup);
@@ -234,7 +234,7 @@ void PropertiesDialog::setupUi() {
     // число знаков с полями nbsp); needed sudo встаёт ровно на место
     // полосы прогресса и перекрывает её, пока ждём пароль
     auto chipHtml = [](const QString& text, const QColor& bg, const QColor& fg) {
-        constexpr int kChipChars = 13; // 11 знаков «needed sudo» + поля как у scanning
+        constexpr int kChipChars = 13; // 11 знаков needed sudo + поля как у scanning
         const int inner = std::max(0, kChipChars - int(text.size()));
         const int left = inner / 2;
         const int right = inner - left;
@@ -381,7 +381,7 @@ void PropertiesDialog::setupUi() {
     m_applyBtn = new QPushButton("Apply Permissions", this);
     m_closeBtn = new QPushButton("Close", this);
     // кнопки autodefault отключены: enter в инлайн поле пароля sudo не
-    // должен «нажимать» apply/close, submit только у самого поля
+    // должен нажимать apply/close, submit только у самого поля
     m_applyBtn->setAutoDefault(false);
     m_closeBtn->setAutoDefault(false);
 
@@ -540,7 +540,7 @@ void PropertiesDialog::runPathWeightProc(bool viaSudo) {
         m_sizeLabel->setText(QStringLiteral("?"));
     });
 
-    QStringList args{"du", "-s", "-b", "-x", "--", QString::fromUtf8(m_path.c_str())};
+    QStringList args{"du", "-s", "-B1", "-x", "--", QString::fromUtf8(m_path.c_str())};
     if (viaSudo) args = Core::XdgUtils::rootArgs(args);
     proc->start(args.first(), args.mid(1));
 }
@@ -558,9 +558,9 @@ void PropertiesDialog::stopPathWeightProc() {
 
 // disk usage: шапка фс и заголовок таблицы видны сразу, `du` течёт
 // асинхронно (readyread в поток gui), веса папок и полоса прогресса
-// наполняются по ходу. закрытые подпапки показываются «?» и измеряются
+// наполняются по ходу. закрытые подпапки показываются ? и измеряются
 // последними (авторизация sudo или полкит ниже), без повторного полного
-// скана; если не вышло даже с sudo остаётся «?» и легенда в конце
+// скана; если не вышло даже с sudo остаётся ? и легенда в конце
 namespace {
 constexpr int kDiskScanCapMs = 30000;      // лимит по простою: тишина du без вывода
 constexpr int kDiskScanHardCapMs = 600000; // абсолютный лимит фазы (10 минут)
@@ -571,7 +571,7 @@ constexpr int kDiskParallelMax = 8;        // одновременных du на
 
 
 
-// stderr du: «permission denied» для конкретных путей; полные строки копятся
+// stderr du: permission denied для конкретных путей; полные строки копятся
 // в buf (хвост дожидаётся следующего чанка), путь сворачивается до первого
 // компонента под корнем (сам корень флагом); true, если появилось новое
 // ограничение. используется и одиночным du, и параллельной волной
@@ -789,14 +789,14 @@ void PropertiesDialog::startDiskUsageScan() {
     });
     connect(proc, &QProcess::errorOccurred, this, [this, job](QProcess::ProcessError e) {
         if (m_diskScanJob.load() != job || e != QProcess::FailedToStart) return;
-        onDiskDuFinished(false, -1); // например, du не установлен «?» + легенда
+        onDiskDuFinished(false, -1); // например, du не установлен ? + легенда
     });
-    proc->start("du", {"-x", "-d", "1", "-b", "--null", "--", QString::fromUtf8(m_path.c_str())});
+    proc->start("du", {"-x", "-d", "1", "-B1", "--null", "--", QString::fromUtf8(m_path.c_str())});
     armDiskScanCap(job, false);
 }
 
 // гасит процессы текущей фазы (одиночный du и параллельная волна): по
-// сигналам finished фаза финализируется строками «?». очередь волны
+// сигналам finished фаза финализируется строками ?. очередь волны
 // очищается до kill: иначе onparalleldudone освободившегося слота запустил бы
 // следующие du, и кап (idle/жёсткий) не смог бы завершить фазу
 void PropertiesDialog::killDiskPhaseProcs() {
@@ -849,7 +849,7 @@ void PropertiesDialog::rearmDiskScanCapIfActive() {
     // молча иначе один pkexec системный диалог пароля а отказ диалога разбирает
     // declinesudoauthorization и повторно не спрашиваем
 void PropertiesDialog::startSudoDiskUsage() {
-    const QStringList duCmd{"du", "-x", "-d", "1", "-b", "--null", "--", QString::fromUtf8(m_path.c_str())};
+    const QStringList duCmd{"du", "-x", "-d", "1", "-B1", "--null", "--", QString::fromUtf8(m_path.c_str())};
     startSudoPhaseProc(m_diskSudoPkexec ? Core::XdgUtils::pkexecArgs(duCmd)
                                         : Core::XdgUtils::rootArgs(duCmd), false);
 }
@@ -862,8 +862,20 @@ void PropertiesDialog::startSudoBatch() {
     // path пользователя не должен влиять на то, что запустится от root
     QString duExe = Core::XdgUtils::resolveTrustedExe(QStringLiteral("du"));
     if (duExe.isEmpty()) duExe = QStringLiteral("/usr/bin/du");
+    QString statExe = Core::XdgUtils::resolveTrustedExe(QStringLiteral("stat"));
+    if (statExe.isEmpty()) statExe = QStringLiteral("/usr/bin/stat");
+    QString btrfsExe = Core::XdgUtils::resolveTrustedExe(QStringLiteral("btrfs"));
+    if (btrfsExe.isEmpty()) btrfsExe = QStringLiteral("/usr/bin/btrfs");
     const QString script = QStringLiteral(
-        "for p in \"$@\"; do \"%1\" -s -b -x --null -- \"$p\" || true; done").arg(duExe);
+        "for p in \"$@\"; do "
+        "if [ \"$(basename -- \"$p\")\" = \".snapshots\" ] && [ \"$(\"%2\" -f -c %T -- \"$p\" 2>/dev/null)\" = \"btrfs\" ]; then "
+        "qg=\"$(\"%3\" qgroup show --raw -- \"$p\" 2>/dev/null)\"; "
+        "sl=\"$(\"%3\" subvolume list -o -- \"$p\" 2>/dev/null)\"; "
+        "if [ -n \"$qg\" ] && [ -n \"$sl\" ]; then "
+        "excl=$({ printf '%s\\n' \"$sl\"; printf '%s\\n' '---'; printf '%s\\n' \"$qg\"; } | awk '$0==\"---\"{m=1;next} !m{a[\"0/\"$2]=1;next} a[$1]{s+=$3} END{printf \"%.0f\", s}'); "
+        "if [ -n \"$excl\" ]; then printf '%s\\t%s\\0' \"$excl\" \"$p\"; else \"%1\" -s -B1 -x --null -- \"$p\" || true; fi; "
+        "else \"%1\" -s -B1 -x --null -- \"$p\" || true; fi; "
+        "else \"%1\" -s -B1 -x --null -- \"$p\" || true; fi; done").arg(duExe, statExe, btrfsExe);
     QStringList cmd{QStringLiteral("/bin/sh"), QStringLiteral("-c"), script, QStringLiteral("_")};
     for (const QString& name : m_diskSudoQueue) {
         cmd << (m_diskRootClean.endsWith('/') ? m_diskRootClean + name
@@ -929,7 +941,7 @@ void PropertiesDialog::startSudoPhaseProc(const QStringList& argv, bool batch) {
         QTimer::singleShot(kDiskBatchCapMs, this, [self, job, proc]() {
             if (!self || self->m_diskScanJob.load() != job) return;
             if (self->m_diskProc == proc && proc->state() != QProcess::NotRunning) {
-                proc->kill(); // finished доведёт добор до финала (частичные «?»)
+                proc->kill(); // finished доведёт добор до финала (частичные ?)
             }
         });
     }
@@ -988,7 +1000,7 @@ void PropertiesDialog::spawnParallelDu() {
         connect(proc, &QProcess::errorOccurred, this, [this, job, proc](QProcess::ProcessError e) {
             if (m_diskScanJob.load() == job && e == QProcess::FailedToStart) onParallelDuDone(proc);
         });
-        proc->start("du", {"-s", "-b", "-x", "--null", "--", childPath});
+        proc->start("du", {"-s", "-B1", "-x", "--null", "--", childPath});
     }
     armDiskScanCap(job, m_diskSudoPhase); // кап по простою следит и за волной
 }
@@ -1060,7 +1072,7 @@ void PropertiesDialog::onParallelDuDone(QProcess* proc) {
     }
 }
 
-// разбор потока stdout du: записи nul «<байты>\t<путь>» могут прийти
+// разбор потока stdout du: записи nul <байты>\t<путь> могут прийти
 // по частям, хвост держим в буфере до следующего readyread
 void PropertiesDialog::onDiskDuOutput() {
     if (!m_diskProc) return;
@@ -1094,7 +1106,7 @@ bool PropertiesDialog::parseDiskDuRecord(const QByteArray& rec) {
     const bool firstResolution = !m_diskResolved.contains(base);
     if (m_diskSudoPhase && m_diskPkexecWaiting) {
         // первая запись привилегированной фазы = авторизация пройдена:
-        // снимаем «замороженное» ожидание диалога полкита
+        // снимаем замороженное ожидание диалога полкита
         m_diskPkexecWaiting = false;
         m_diskFrozenPct = -2;
     }
@@ -1112,7 +1124,7 @@ bool PropertiesDialog::parseDiskDuRecord(const QByteArray& rec) {
 // stderr du одиночной/привилегированной фазы. как только закрытая папка
 // впервые замечена (в обычной фазе), сразу идёт подготовка авторизации
 // (notedisksudoneeded): живой тикет молча, полкит системный диалог
-// откроет сам pkexec при измерении; чип инлайн «needed sudo» с полем пароля
+// откроет сам pkexec при измерении; чип инлайн needed sudo с полем пароля
 // только если полкит недоступен или отказал. здесь же ловятся маркеры stderr
 // отказа pkexec (диалог отклонён / нет агента), их разберёт финал фазы
 void PropertiesDialog::collectDiskDuErrors() {
@@ -1153,7 +1165,7 @@ void PropertiesDialog::noteDiskSudoNeeded() {
         updateDiskStatusRow();
         // проба тикета крутит вложенный event loop: если du успел завершиться
         // прямо во время неё, обычная фаза уже закрыта и ждать её конца больше
-        // некому; добор закрытых папок стартует отсюда (иначе «?» навсегда)
+        // некому; добор закрытых папок стартует отсюда (иначе ? навсегда)
         if (m_diskNormalDone && !m_diskScanning) startRestrictedMeasurement();
         return;
     }
@@ -1220,9 +1232,9 @@ void PropertiesDialog::onDiskDuFinished(bool sudoPhase, int exitCode) {
 
     if (sudoPhase) {
         // фаза полкита без единой записи и с отказом авторизации (код pkexec
-        // 126/127, маркеры stderr «request dismissed»/«not authorized») это
-        // ответ пользователя, а не «пустой каталог»: инлайн пароль
-        // повторно не показываем, строки «?» остаются (declinesudoauthorization);
+        // 126/127, маркеры stderr request dismissed/not authorized) это
+        // ответ пользователя, а не пустой каталог: инлайн пароль
+        // повторно не показываем, строки ? остаются (declinesudoauthorization);
         // фолбек инлайн только когда полкит реально недоступен (нет агента или
         // провал запуска); авторизованный пустой каталог даёт exit 0,
         // финализируем как обычно
@@ -1247,7 +1259,7 @@ void PropertiesDialog::onDiskDuFinished(bool sudoPhase, int exitCode) {
         return;
     }
 
-    // обычная фаза закончена. строки «?» закрытых папок встают в конец
+    // обычная фаза закончена. строки ? закрытых папок встают в конец
     // таблицы; измеряются они последними и только после пароля sudo (или
     // сразу, если тикет уже жив), повторного полного скана нет
     stopDiskUsageProc();
@@ -1340,8 +1352,8 @@ void PropertiesDialog::fallbackToInlinePassword(const QString& reason) {
     if (m_diskPasswordEdit && isActiveWindow()) m_diskPasswordEdit->setFocus();
 }
 
-// авторизацию в системном диалоге полкита отклонили (126/127, «request
-// dismissed»/«not authorized») это окончательный ответ пользователя:
+// авторизацию в системном диалоге полкита отклонили (126/127, request
+// dismissed/not authorized) это окончательный ответ пользователя:
 // второй запрос пароля (строка инлайн) не показываем, недоступные папки
 // остаются со знаком вопроса а вернуться к добору можно вручную через тикет
 // в терминале и открыть свойства заново
@@ -1380,7 +1392,7 @@ void PropertiesDialog::recomputeDiskUnknown() {
     }
 }
 
-// финал скана: измерили всё, что смогли; «?» остаются только там, где нет
+// финал скана: измерили всё, что смогли; ? остаются только там, где нет
 // доступа даже с sudo; чип и строка пароля гаснут
 void PropertiesDialog::finalizeDiskUsage() {
     m_diskScanning = false;
@@ -1408,7 +1420,7 @@ void PropertiesDialog::updateDiskStatusRow() {
     if (!m_diskStatusRow) return;
     const bool needPw = m_diskSudoNeeded && !m_diskSudoReady;
     // pkexec открыл системный диалог пароля: до первой записи du бар замер,
-    // чип scanning уступает место «needed sudo» как при пароле инлайн
+    // чип scanning уступает место needed sudo как при пароле инлайн
     const bool authWait = m_diskPkexecWaiting && m_diskScanning && !needPw;
     const bool declined = m_diskSudoDeclined;
     m_diskStatusRow->setVisible(m_diskScanning || needPw || declined);
@@ -1463,7 +1475,7 @@ void PropertiesDialog::updateDiskStatusRow() {
     }
     m_diskBarLabel->setVisible(barVisible);
 
-    // «password:» уступает место строке ошибки, чтобы всё влезало в одну строку;
+    // password: уступает место строке ошибки, чтобы всё влезало в одну строку;
     // отказ полкита (declined) та же строка ошибки, но без поля пароля
     m_diskPasswordCaption->setVisible(needPw && !declined && m_diskSudoErrorLabel->text().isEmpty());
     m_diskPasswordEdit->setVisible(needPw && !declined);
@@ -1494,7 +1506,7 @@ void PropertiesDialog::scheduleDiskRender() {
 void PropertiesDialog::renderDiskUsage() {
     if (!m_diskConsole) return;
 
-    // чип scanning + бар + «needed sudo» живут в отдельном виджете строки,
+    // чип scanning + бар + needed sudo живут в отдельном виджете строки,
     // синхронизируем её на каждой перерисовке
     updateDiskStatusRow();
 
@@ -1518,14 +1530,14 @@ void PropertiesDialog::renderDiskUsage() {
        << "; font-weight:bold;'>      SIZE    SHARE  USAGE         DIRECTORY</span>\n";
     ts << "<span style='color:" << s1Hex << ";'>" << QString(62, '-') << "</span>\n";
 
-    // строки: крупнейшие сверху; строки «?» (недоступные/неизмеренные) в конце
+    // строки: крупнейшие сверху; строки ? (недоступные/неизмеренные) в конце
     QStringList known;
     QStringList unknownList;
     for (const QString& c : m_diskChildren) {
         if (m_diskUnknown.contains(c)) unknownList << c;
         else if (m_diskResolved.contains(c)) known << c;
-        // ребёнок без записи du во время скана не показывается: «?» появляется
-        // только в финале (недоступные/неизмеренные), без мусорных «0 b»
+        // ребёнок без записи du во время скана не показывается: ? появляется
+        // только в финале (недоступные/неизмеренные), без мусорных 0 b
     }
     std::sort(known.begin(), known.end(), [this](const QString& a, const QString& b) {
         const qint64 sa = m_diskSizes.value(a, 0);
@@ -1566,7 +1578,7 @@ void PropertiesDialog::renderDiskUsage() {
         ts << "<span style='color:" << dimHex << ";'>  (no subdirectories)</span>\n";
     }
 
-    // легенда в конце: единственное объяснение строк «?» и недоступного корня
+    // легенда в конце: единственное объяснение строк ? и недоступного корня
     if (!m_diskScanning && (!m_diskUnknown.isEmpty() || m_diskRootRestricted)) {
         ts << "<span style='color:" << dimHex << ";'>? - can't read or no permission</span>\n";
     }

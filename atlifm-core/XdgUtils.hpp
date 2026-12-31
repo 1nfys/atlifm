@@ -100,12 +100,19 @@ public:
     // проверка находится ли путь в каталоге корзины
     static bool isInsideTrash(const std::filesystem::path& path);
 
+    // проверка находится ли путь на отсоединяемом накопителе
+    static bool isOnRemovableStorage(const std::filesystem::path& path);
+
     // удаление без корзины с поддержкой отмены через токен
     static bool deletePermanently(const std::vector<std::filesystem::path>& paths, QString& outError,
                                   std::shared_ptr<std::atomic<bool>> cancelToken = nullptr);
 
     // очистка корзины в домашнем каталоге и на подключенных томах
     static bool clearTrash(const std::filesystem::path& targetDir = {});
+
+    // монтирование блочного устройства: udisks2 и привилегированный mount
+    static bool mountDevice(const QString& devicePath, QString& outMountPoint,
+                            QString& outError, QWidget* parentWidget = nullptr);
 
     // размонтирование диска или раздела: gio, udisks2 и привилегированный umount
     static bool unmountPath(const std::filesystem::path& path, QString& outError,

@@ -155,6 +155,9 @@ void TuiContextMenu::populateMenu() {
 
             auto actClearTrash = addAction("\U000F0A7A Clear Bin");
             connect(actClearTrash, &QAction::triggered, this, &TuiContextMenu::clearTrashRequested);
+        } else if (Core::XdgUtils::isOnRemovableStorage(targetPath)) {
+            auto actDelPerm = addAction("\U000F01B4 Delete Permanently\tDel");
+            connect(actDelPerm, &QAction::triggered, this, &TuiContextMenu::deletePermanentlyRequested);
         } else {
             auto actTrash = addAction("\U000F0A79 Move to Trash\tDel");
             connect(actTrash, &QAction::triggered, this, &TuiContextMenu::trashRequested);

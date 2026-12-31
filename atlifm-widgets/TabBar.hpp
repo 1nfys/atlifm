@@ -19,6 +19,7 @@ class EngineTabBar : public QWidget {
 public:
     // обычная высота шапки вкладок, компакт при низком окне (см. mainwindow::resizeevent)
     static constexpr int kNormalHeight = 30;
+    static int preferredHeight(bool compact = false);
 
     explicit EngineTabBar(QWidget* parent = nullptr);
 

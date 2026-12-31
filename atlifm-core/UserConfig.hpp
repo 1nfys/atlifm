@@ -192,6 +192,9 @@ inline QString themeTemplate() {
     out += QStringLiteral("# search_ignored = false\n");
     out += QStringLiteral("# search_max_results = 1500\n");
 
+    out += QStringLiteral("\n# Confirmation\n");
+    out += QStringLiteral("# confirm_permanent_delete = true\n");
+
     out += QStringLiteral("\n# Palette\n");
     const std::pair<const char*, QColor> atoms[] = {
         {"base", p.base},         {"mantle", p.mantle},

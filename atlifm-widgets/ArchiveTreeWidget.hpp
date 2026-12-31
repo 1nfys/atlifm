@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QTreeWidget>
 #include <QHash>
 #include <filesystem>
@@ -41,6 +42,7 @@ public:
     bool isExtracting() const { return m_extracting; }
     QString selectedMemberPath() const;
     bool selectMemberPath(const QString& memberPath);
+    static void cleanupStaleCache();
 
 signals:
     void leaveArchiveRequested();
@@ -89,6 +91,8 @@ private:
     QTreeWidgetItem* m_selectionAnchor{nullptr};
     QPoint m_rubberBandOrigin;
     QPoint m_pressPos;
+    QString m_lastLeftPressKey;
+    QElapsedTimer m_lastLeftPressTimer;
 };
 
 }

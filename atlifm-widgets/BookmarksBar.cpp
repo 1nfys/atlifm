@@ -1,4 +1,5 @@
 #include "BookmarksBar.hpp"
+#include "../atlifm-core/Icons.hpp"
 #include "../atlifm-theme/Theme.hpp"
 #include "../atlifm-core/XdgUtils.hpp"
 #include "../atlifm-dnd/DragDropHandler.hpp"
@@ -20,6 +21,22 @@
 #include <QProcess>
 #include <fcntl.h>
 #include <unistd.h>
+
+namespace {
+QByteArray readProcSnapshot() {
+    QByteArray snap;
+    auto appendFile = [&snap](const char* path) {
+        QFile f(QString::fromLatin1(path));
+        if (f.open(QIODevice::ReadOnly)) {
+            snap.append(f.readAll());
+        }
+        snap.append('\0');
+    };
+    appendFile("/proc/partitions");
+    appendFile("/proc/self/mountinfo");
+    return snap;
+}
+}
 
 namespace Widgets {
 
@@ -72,8 +89,9 @@ public:
         bool isHovered = (option.state & QStyle::State_MouseOver);
         bool isContextMenu = (index.row() == m_contextMenuRow);
         bool isActiveFolder = (index.row() == m_activeRow);
+        bool isMounted = index.data(Qt::UserRole + 4).isNull() ? true : index.data(Qt::UserRole + 4).toBool();
 
-        QColor fgColor = Theme::Colors::Text();
+        QColor fgColor = isMounted ? Theme::Colors::Text() : Theme::Colors::Subtext();
 
         if (isContextMenu) {
             painter->fillRect(r, Theme::Colors::DropBg());
@@ -93,7 +111,7 @@ public:
         if (!glyph.isEmpty() && r.width() < 78) {
             // узкая панель: рисуем только глиф по центру строки
             // центрируются чернила глифа по tightboundingrect, т.к. глифы nerd шире своей ячейки и прижаты к верху
-            painter->setFont(Theme::getMonospaceFont(12));
+            painter->setFont(Theme::getIconFont(Theme::getMonospaceFont(12)));
             const QFontMetricsF fm(painter->font());
             const QRectF ink = fm.tightBoundingRect(glyph);
             // центр через qrectf: qrect::center() на чётной ширине округляет вниз, иконки уезжали на 1px
@@ -105,17 +123,29 @@ public:
         }
         QRect textRect = option.rect.adjusted(10, 0, -5, 0);
         QString text = index.data(Qt::DisplayRole).toString();
-        painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text);
+        if (!glyph.isEmpty() && text.startsWith(glyph)) {
+            const QFont iconFont = Theme::getIconFont(option.font);
+            const QFontMetrics iconFm(iconFont);
+            const QString label = text.mid(glyph.size()).trimmed();
+            painter->setFont(iconFont);
+            painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, glyph);
+            const int gap = std::max(6, iconFm.horizontalAdvance(QStringLiteral(" ")));
+            QRect labelRect = textRect.adjusted(iconFm.horizontalAdvance(glyph) + gap, 0, 0, 0);
+            painter->setFont(option.font);
+            painter->drawText(labelRect, Qt::AlignVCenter | Qt::AlignLeft, label);
+        } else {
+            painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, text);
+        }
 
         painter->restore();
     }
 
-    QSize sizeHint(const QStyleOptionViewItem& /*option*/, const QModelIndex& index) const override {
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         if (index.data(Qt::UserRole + 2).toBool()) {
             return QSize(0, 12);
         }
         // компактный ритм строк
-        return QSize(0, QFontMetrics(Theme::getMonospaceFont(11)).height() + 4);
+        return QSize(0, QFontMetrics(option.font).height() + 4);
     }
 
 private:
@@ -160,17 +190,8 @@ BookmarksBar::BookmarksBar(QWidget* parent)
     m_mountPollTimer = new QTimer(this);
     m_mountPollTimer->setInterval(2000);
     connect(m_mountPollTimer, &QTimer::timeout, this, [this]() {
-        auto newDrives = Core::BookmarksManager::loadDrives();
-        bool changed = (newDrives.size() != m_drives.size());
-        if (!changed) {
-            for (size_t i = 0; i < newDrives.size(); ++i) {
-                if (newDrives[i].path != m_drives[i].path) {
-                    changed = true;
-                    break;
-                }
-            }
-        }
-        if (changed) {
+        const QByteArray snap = readProcSnapshot();
+        if (snap != m_lastProcSnapshot) {
             refresh();
         }
     });
@@ -250,6 +271,12 @@ void BookmarksBar::setupUi() {
     connect(m_listWidget, &QListWidget::itemClicked, this, &BookmarksBar::onItemClicked);
     connect(m_listWidget, &BookmarksListWidget::itemMiddleClicked, this, [this](QListWidgetItem* item) {
         if (!item || item->data(Qt::UserRole + 2).toBool()) return;
+        const bool isMounted = item->data(Qt::UserRole + 4).isNull() ? true : item->data(Qt::UserRole + 4).toBool();
+        if (!isMounted) {
+            const QString devPath = item->data(Qt::UserRole + 5).toString();
+            if (!devPath.isEmpty()) mountDrive(devPath, true);
+            return;
+        }
         QString pathStr = item->data(Qt::UserRole).toString();
         if (!pathStr.isEmpty()) {
             emit openInNewTabRequested(std::filesystem::path(pathStr.toUtf8().toStdString()));
@@ -257,15 +284,15 @@ void BookmarksBar::setupUi() {
     });
     connect(m_listWidget, &BookmarksListWidget::itemRightClicked, this, [this](const QPoint& globalPos, QListWidgetItem* item) {
         if (!item || item->data(Qt::UserRole + 2).toBool()) return;
+        const bool itemMounted = item->data(Qt::UserRole + 4).isNull() ? true : item->data(Qt::UserRole + 4).toBool();
+        const QString devPath = item->data(Qt::UserRole + 5).toString();
         QString pathStr = item->data(Qt::UserRole).toString();
-        if (pathStr.isEmpty()) return;
+        if (itemMounted && pathStr.isEmpty()) return;
+        if (!itemMounted && devPath.isEmpty()) return;
 
-        std::filesystem::path p(pathStr.toUtf8().toStdString());
         int row = m_listWidget->row(item);
         m_delegate->setContextMenuRow(row);
         m_listWidget->viewport()->update();
-
-        bool isUserBm = item->data(Qt::UserRole + 1).toBool();
 
         QMenu menu(this);
         menu.setFont(Theme::getMonospaceFont(9));
@@ -275,6 +302,29 @@ void BookmarksBar::setupUi() {
             m_delegate->setContextMenuRow(-1);
             m_listWidget->viewport()->update();
         });
+
+        if (!itemMounted) {
+            auto actMount = menu.addAction("\U000F05D3 Mount");
+            connect(actMount, &QAction::triggered, this, [this, devPath]() {
+                mountDrive(devPath, false);
+            });
+            auto actMountTab = menu.addAction("\U000F04E6 Mount in New Tab");
+            connect(actMountTab, &QAction::triggered, this, [this, devPath]() {
+                mountDrive(devPath, true);
+            });
+            menu.addSeparator();
+            auto actCopyDev = menu.addAction("\U000F0337 Copy Device Path");
+            connect(actCopyDev, &QAction::triggered, this, [devPath]() {
+                QApplication::clipboard()->setText(devPath);
+            });
+            menu.exec(globalPos);
+            m_delegate->setContextMenuRow(-1);
+            m_listWidget->viewport()->update();
+            return;
+        }
+
+        std::filesystem::path p(pathStr.toUtf8().toStdString());
+        bool isUserBm = item->data(Qt::UserRole + 1).toBool();
 
         auto actOpen = menu.addAction("\U000F0214 Open\tEnter");
         connect(actOpen, &QAction::triggered, this, [this, p]() {
@@ -308,7 +358,7 @@ void BookmarksBar::setupUi() {
 
         bool isRemovableDrive = false;
         for (const auto& d : m_drives) {
-            if (d.path == p && p != std::filesystem::path("/")) {
+            if (!d.path.empty() && d.path == p && p != std::filesystem::path("/")) {
                 isRemovableDrive = true;
                 break;
             }
@@ -338,6 +388,31 @@ void BookmarksBar::setupUi() {
     });
 
     mainLayout->addWidget(m_listWidget, 1);
+}
+
+void BookmarksBar::mountDrive(const QString& devicePath, bool openInNewTab) {
+    QString mountPoint;
+    QString err;
+    const bool ok = Core::XdgUtils::mountDevice(devicePath, mountPoint, err, window());
+    refresh();
+    if (ok && !mountPoint.isEmpty()) {
+        emit messageEmitted(QStringLiteral("Mounted %1 at %2").arg(devicePath, mountPoint), false);
+        const std::filesystem::path p(mountPoint.toUtf8().toStdString());
+        if (openInNewTab) {
+            emit openInNewTabRequested(p);
+        } else {
+            emit navigateRequested(p);
+        }
+    } else if (!ok) {
+        if (err.contains(QStringLiteral("cancelled"), Qt::CaseInsensitive)) {
+            emit messageEmitted(QStringLiteral("Mount cancelled"), false);
+        } else {
+            const QString msg = err.isEmpty()
+                ? QStringLiteral("Failed to mount %1").arg(devicePath)
+                : QStringLiteral("Mount failed: %1").arg(err);
+            emit messageEmitted(msg, true);
+        }
+    }
 }
 
 void BookmarksBar::unmountDrive(const std::filesystem::path& path) {
@@ -412,6 +487,7 @@ void BookmarksBar::refresh() {
             .arg(Surface1().name())
             .arg(Surface2().name()));
     }
+    m_lastProcSnapshot = readProcSnapshot();
     m_places = Core::BookmarksManager::loadPlaces();
     m_drives = Core::BookmarksManager::loadDrives();
     m_userBookmarks = Core::BookmarksManager::loadUserBookmarks(&m_places, &m_drives);
@@ -433,7 +509,9 @@ void BookmarksBar::setActiveDirectory(const std::filesystem::path& path) {
     for (int i = 0; i < m_listWidget->count(); ++i) {
         auto item = m_listWidget->item(i);
         if (!item || item->data(Qt::UserRole + 2).toBool()) continue;
-        std::filesystem::path itemPath(item->data(Qt::UserRole).toString().toUtf8().toStdString());
+        const QString itemPathStr = item->data(Qt::UserRole).toString();
+        if (itemPathStr.isEmpty()) continue;
+        std::filesystem::path itemPath(itemPathStr.toUtf8().toStdString());
 
         if (std::filesystem::equivalent(canonicalActive, itemPath, ec)) {
             bestRow = i;
@@ -476,17 +554,26 @@ void BookmarksBar::populateItems() {
 
     auto addItem = [this](const Core::BookmarkItem& b, bool isUserBookmark) {
         auto item = new QListWidgetItem(m_listWidget);
-        item->setText(QString("%1  %2").arg(b.iconGlyph, b.title));
+        const QString glyph = Icons::resolveBookmarkGlyph(b.title, b.path, b.iconGlyph);
+        item->setText(QString("%1  %2").arg(glyph, b.title));
         item->setData(Qt::UserRole, QString::fromUtf8(b.path.c_str()));
         item->setData(Qt::UserRole + 1, isUserBookmark);
         item->setData(Qt::UserRole + 2, false);
-        item->setData(Qt::UserRole + 3, b.iconGlyph);
-        QString tip = QString::fromUtf8(b.path.c_str());
-        if (!b.extraInfo.isEmpty() && b.extraInfo != "~") {
-            tip += QString(" (%1)").arg(b.extraInfo);
+        item->setData(Qt::UserRole + 3, glyph);
+        item->setData(Qt::UserRole + 4, b.isMounted);
+        item->setData(Qt::UserRole + 5, b.devicePath);
+        QString tip;
+        if (!b.isMounted && !b.devicePath.isEmpty()) {
+            tip = b.devicePath;
+            if (!b.extraInfo.isEmpty()) tip += QString(" (%1)").arg(b.extraInfo);
+            tip += QStringLiteral("\nClick to mount");
+        } else {
+            tip = QString::fromUtf8(b.path.c_str());
+            if (!b.extraInfo.isEmpty() && b.extraInfo != "~") {
+                tip += QString(" (%1)").arg(b.extraInfo);
+            }
         }
         item->setToolTip(tip);
-        item->setSizeHint(QSize(0, QFontMetrics(Theme::getMonospaceFont(11)).height() + 4));
     };
 
     // places, системные папки
@@ -494,7 +581,7 @@ void BookmarksBar::populateItems() {
         addItem(b, false);
     }
 
-    // drives, смонтированные разделы
+    // drives, все разделы (смонтированные и несмонтированные)
     if (!m_drives.empty()) {
         if (m_listWidget->count() > 0) {
             addSeparatorItem();
@@ -529,11 +616,18 @@ void BookmarksBar::resizeEvent(QResizeEvent* event) {
     QFont f = Theme::getMonospaceFont(pt);
     if (m_listWidget && m_listWidget->font() != f) {
         m_listWidget->setFont(f);
+        m_listWidget->doItemsLayout();
     }
 }
 
 void BookmarksBar::onItemClicked(QListWidgetItem* item) {
     if (!item || item->data(Qt::UserRole + 2).toBool()) return;
+    const bool isMounted = item->data(Qt::UserRole + 4).isNull() ? true : item->data(Qt::UserRole + 4).toBool();
+    if (!isMounted) {
+        const QString devPath = item->data(Qt::UserRole + 5).toString();
+        if (!devPath.isEmpty()) mountDrive(devPath, false);
+        return;
+    }
     QString pathStr = item->data(Qt::UserRole).toString();
     if (pathStr.isEmpty()) return;
 

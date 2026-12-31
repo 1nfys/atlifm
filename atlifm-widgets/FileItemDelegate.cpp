@@ -86,8 +86,12 @@ void FileItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem& opti
     }
 
     painter->setPen(iconColor);
+    const QFont iconFont = Theme::getIconFont(font);
+    const QFontMetrics iconFm(iconFont);
+    painter->setFont(iconFont);
     painter->drawText(x, yMid, glyph);
-    x += fm.horizontalAdvance(glyph) + 8;
+    x += iconFm.horizontalAdvance(glyph) + 8;
+    painter->setFont(font);
 
     QString name = index.data(Models::FileSystemModel::NameRole).toString();
     bool isSymlink = index.data(Models::FileSystemModel::IsSymlinkRole).toBool();
@@ -179,7 +183,7 @@ QSize FileItemDelegate::sizeHint(const QStyleOptionViewItem& option, const QMode
     // компактный ритм: строка примерно высота терминальной линии
     QFont font = Theme::getMonospaceFont(10);
     QFontMetrics fm(font);
-    return QSize(0, fm.height() + 1);
+    return QSize(0, std::max(fm.height(), fm.ascent() + fm.descent()) + 2);
 }
 
 }

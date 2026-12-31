@@ -21,6 +21,7 @@ class TuiStatusBar : public QWidget {
     Q_OBJECT
 
 public:
+    static int preferredHeight();
     explicit TuiStatusBar(QWidget* parent = nullptr);
 
     void setPath(const std::filesystem::path& path);
@@ -38,7 +39,7 @@ public:
     QString filterQuery() const { return m_filterQuery; }
     bool cancelFilterCommand();
     void setProgressMessage(const QString& msg, bool isFinished = true);
-    // агрегированный индикатор фоновых задач (taskmanager): "tasks 2 · 45%"
+    // агрегированный индикатор фоновых задач (taskmanager): tasks 2 · 45%
     void setTaskSummary(const QString& summary);
     void setSudoBadge(bool visible);
     bool isSudoBadgeVisible() const;

@@ -29,6 +29,9 @@
 #include <vector>
 #include <unordered_map>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <cerrno>
+#include <cstring>
 #include <cmath>
 #include <cstdlib>
 
@@ -499,7 +502,7 @@ DesktopApp XdgUtils::appFromFile(const std::filesystem::path& filePath) {
 namespace {
 
 // терминалы, в которых sudo сможет спросить пароль: без tty sudo падает
-// или висит («a terminal is required»)
+// или висит (a terminal is required)
 QStringList terminalCandidates() {
     QStringList terms = {"ghostty", "kitty", "alacritty", "foot", "wezterm",
                          "konsole", "gnome-terminal", "xfce4-terminal",
@@ -568,30 +571,167 @@ QString currentUserName() {
     return user;
 }
 
-// побайтовое копирование потока с отменой и прогрессом; false при отмене
-// или ошибке записи, текст в errormsg
-bool copyStream(std::istream& in, std::ostream& out,
-                const std::function<bool()>& isCancelled,
-                const std::function<void(uintmax_t)>& onProgress,
-                QString& errorMsg) {
+// побайтовое копирование через posix fd с плавающим окном sync_file_range и финальным fdatasync,
+// чтобы прогресс и отмена не опережали реальную запись на медленный носитель
+enum class CopyFileResult { Ok, Cancelled, Error, SudoIn, SudoOut };
+
+CopyFileResult copyRegularFileFd(
+    const std::filesystem::path& src,
+    const std::filesystem::path& dest,
+    const std::function<bool()>& isCancelled,
+    const std::function<void(uintmax_t)>& onProgress,
+    bool syncOnClose,
+    uintmax_t& outCopiedBytes,
+    QString& errorMsg)
+{
+    outCopiedBytes = 0;
+
+    int inFd = -1;
+    do {
+        inFd = ::open(src.c_str(), O_RDONLY);
+    } while (inFd < 0 && errno == EINTR);
+    if (inFd < 0) {
+        const int openErrno = errno;
+        if (openErrno == EACCES || openErrno == EPERM) return CopyFileResult::SudoIn;
+        errorMsg = QStringLiteral("Cannot open source file for reading (%1): %2")
+                       .arg(QString::fromUtf8(src.c_str()), QString::fromLocal8Bit(std::strerror(openErrno)));
+        return CopyFileResult::Error;
+    }
+
+    int outFd = -1;
+    do {
+        outFd = ::open(dest.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    } while (outFd < 0 && errno == EINTR);
+    if (outFd < 0) {
+        const int openErrno = errno;
+        ::close(inFd);
+        if (openErrno == EACCES || openErrno == EPERM) return CopyFileResult::SudoOut;
+        errorMsg = QStringLiteral("Cannot open destination file for writing (%1): %2")
+                       .arg(QString::fromUtf8(dest.c_str()), QString::fromLocal8Bit(std::strerror(openErrno)));
+        return CopyFileResult::Error;
+    }
+
     constexpr size_t kBuf = 1024 * 1024;
+    constexpr uintmax_t kSyncWindow = 4 * 1024 * 1024;
     std::vector<char> buf(kBuf);
     uintmax_t copied = 0;
-    while (in.read(buf.data(), kBuf) || in.gcount() > 0) {
-        if (isCancelled()) {
-            errorMsg = "Cancelled";
-            return false;
+#ifdef __linux__
+    off_t windowStart = 0;
+    off_t prevStart = 0;
+    off_t prevLen = 0;
+#endif
+
+    auto cleanupFail = [&](CopyFileResult res) {
+        ::close(inFd);
+        ::close(outFd);
+        std::error_code rmEc;
+        std::filesystem::remove(dest, rmEc);
+        return res;
+    };
+
+    while (true) {
+        if (isCancelled && isCancelled()) {
+            errorMsg = QStringLiteral("Cancelled");
+            return cleanupFail(CopyFileResult::Cancelled);
         }
-        auto n = in.gcount();
-        out.write(buf.data(), n);
-        if (!out) {
-            errorMsg = "Write error (disk full or I/O failure)";
-            return false;
+
+        ssize_t r = -1;
+        do {
+            r = ::read(inFd, buf.data(), kBuf);
+        } while (r < 0 && errno == EINTR);
+        if (r < 0) {
+            errorMsg = QStringLiteral("Read error: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+            return cleanupFail(CopyFileResult::Error);
         }
-        copied += static_cast<uintmax_t>(n);
+        if (r == 0) break;
+
+        ssize_t off = 0;
+        while (off < r) {
+            const ssize_t w = ::write(outFd, buf.data() + off, static_cast<size_t>(r - off));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                errorMsg = (errno == ENOSPC)
+                    ? QStringLiteral("Write error (disk full)")
+                    : QStringLiteral("Write error: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+                return cleanupFail(CopyFileResult::Error);
+            }
+            off += w;
+        }
+
+        copied += static_cast<uintmax_t>(r);
+
+#ifdef __linux__
+        if (copied - static_cast<uintmax_t>(windowStart) >= kSyncWindow) {
+            const off_t curLen = static_cast<off_t>(copied) - windowStart;
+            ::sync_file_range(outFd, windowStart, curLen, SYNC_FILE_RANGE_WRITE);
+            if (prevLen > 0) {
+                ::sync_file_range(outFd, prevStart, prevLen,
+                                  SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+                if (onProgress) onProgress(static_cast<uintmax_t>(prevStart + prevLen));
+            }
+            prevStart = windowStart;
+            prevLen = curLen;
+            windowStart = static_cast<off_t>(copied);
+        }
+#else
         if (onProgress) onProgress(copied);
+#endif
     }
-    return true;
+
+#ifdef __linux__
+    if (prevLen > 0) {
+        if (isCancelled && isCancelled()) {
+            errorMsg = QStringLiteral("Cancelled");
+            return cleanupFail(CopyFileResult::Cancelled);
+        }
+        ::sync_file_range(outFd, prevStart, prevLen,
+                          SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+    }
+#endif
+
+    if (isCancelled && isCancelled()) {
+        errorMsg = QStringLiteral("Cancelled");
+        return cleanupFail(CopyFileResult::Cancelled);
+    }
+
+    if (syncOnClose || copied >= kSyncWindow) {
+        int syncRc = -1;
+        do {
+            syncRc = ::fdatasync(outFd);
+        } while (syncRc < 0 && errno == EINTR);
+        if (syncRc < 0 && errno != EINVAL && errno != ENOTSUP && errno != EROFS) {
+            errorMsg = (errno == ENOSPC)
+                ? QStringLiteral("Write error (disk full)")
+                : QStringLiteral("Sync error: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+            return cleanupFail(CopyFileResult::Error);
+        }
+    }
+
+    ::close(inFd);
+    if (::close(outFd) < 0 && errno != EINTR) {
+        errorMsg = (errno == ENOSPC)
+            ? QStringLiteral("Write error (disk full)")
+            : QStringLiteral("Close error: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        std::error_code rmEc;
+        std::filesystem::remove(dest, rmEc);
+        return CopyFileResult::Error;
+    }
+
+    outCopiedBytes = copied;
+    if (onProgress) onProgress(copied);
+    return CopyFileResult::Ok;
+}
+
+void syncDirFilesystem(const std::filesystem::path& dir) {
+#ifdef __linux__
+    const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) {
+        ::syncfs(dfd);
+        ::close(dfd);
+    }
+#else
+    Q_UNUSED(dir);
+#endif
 }
 
 }
@@ -1012,7 +1152,7 @@ void XdgUtils::invalidateSudoListingsUnder(const std::filesystem::path& dir) {
     }
 }
 
-// разбор рекурсивного вывода find ("%y\t%s\t%t@\t%m\t%p\0"): пересборка
+// разбор рекурсивного вывода find (%y\t%s\t%t@\t%m\t%p\0): пересборка
 // записей в формат одиночного листинга (%f) и группировка по родителям
 // имя может содержать табы, поэтому путь это всё после пятого \t; обрыв
 // вывода без финального nul отбрасывается, недозаписанный путь в кэш не
@@ -1162,6 +1302,12 @@ bool XdgUtils::moveToTrash(const std::vector<std::filesystem::path>& paths, QStr
     if (paths.empty()) return true;
 
     for (const auto& p : paths) {
+        // на отсоединяемых накопителях не создаем .trash и сразу отказываем в переносе
+        if (isOnRemovableStorage(p)) {
+            errorMsg = QStringLiteral("Removable storage does not use trash");
+            return false;
+        }
+
         QString qpath = QString::fromUtf8(p.c_str());
         // 1. стандартный механизм корзины qt
         QString inTrash;
@@ -1275,6 +1421,72 @@ bool XdgUtils::isInsideTrash(const std::filesystem::path& path) {
         }
     }
     return false;
+}
+
+#ifdef __linux__
+namespace {
+
+bool isSysfsBlockRemovable(const std::filesystem::path& blockLink) {
+    std::error_code ec;
+    const std::filesystem::path sysPath = std::filesystem::canonical(blockLink, ec);
+    if (ec) return false;
+
+    const std::string sysStr = sysPath.string();
+    if (sysStr.find("/usb") != std::string::npos ||
+        sysStr.find("/mmc") != std::string::npos ||
+        sysStr.find("/ieee1394/") != std::string::npos) {
+        return true;
+    }
+
+    auto readFlag = [](const std::filesystem::path& flagPath) {
+        QFile f(QString::fromUtf8(flagPath.c_str()));
+        if (!f.open(QIODevice::ReadOnly)) return false;
+        return f.read(8).trimmed() == "1";
+    };
+    if (readFlag(sysPath / "removable") || readFlag(sysPath.parent_path() / "removable")) {
+        return true;
+    }
+
+    // для dm/luks проверяем нижележащие блочные устройства в slaves
+    const std::filesystem::path slavesDir = sysPath / "slaves";
+    if (std::filesystem::is_directory(slavesDir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(slavesDir, ec)) {
+            if (isSysfsBlockRemovable(entry.path())) return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+#endif
+
+bool XdgUtils::isOnRemovableStorage(const std::filesystem::path& path) {
+    if (path.empty()) return false;
+
+    std::error_code ec;
+    std::filesystem::path probe = path;
+    auto st = std::filesystem::symlink_status(probe, ec);
+    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_directory(st)) {
+        if (!probe.parent_path().empty()) probe = probe.parent_path();
+    }
+
+    const QStorageInfo storage(QString::fromUtf8(probe.c_str()));
+    if (!storage.isValid()) return false;
+
+#ifdef __linux__
+    const QByteArray devBytes = storage.device();
+    if (!devBytes.startsWith("/dev/")) return false;
+
+    std::filesystem::path devPath = std::filesystem::canonical(
+        std::filesystem::path(devBytes.constData()), ec);
+    if (ec) devPath = std::filesystem::path(devBytes.constData());
+
+    const std::string devName = devPath.filename().string();
+    if (devName.empty()) return false;
+    return isSysfsBlockRemovable(std::filesystem::path("/sys/class/block") / devName);
+#else
+    return false;
+#endif
 }
 
 // очистка корзины в домашнем каталоге и на всех подключенных томах
@@ -1391,6 +1603,167 @@ bool XdgUtils::isPathMounted(const std::filesystem::path& path) {
                 if (mnt == pathStr) return true;
             }
         }
+    }
+    return false;
+}
+
+namespace {
+QString findMountedPointForDevice(const QString& devicePath) {
+    if (devicePath.isEmpty()) return {};
+    const QString canonTarget = QFileInfo(devicePath).canonicalFilePath();
+    QFile mountsFile(QStringLiteral("/proc/mounts"));
+    if (!mountsFile.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+
+    QString firstMatch;
+    const QString content = QString::fromUtf8(mountsFile.readAll());
+    const QStringList lines = content.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (parts.size() < 2) continue;
+        if (!parts[0].startsWith(QLatin1String("/dev/"))) continue;
+
+        bool same = (parts[0] == devicePath);
+        if (!same && !canonTarget.isEmpty()) {
+            const QString canonPart = QFileInfo(parts[0]).canonicalFilePath();
+            same = (!canonPart.isEmpty() && canonPart == canonTarget);
+        }
+        if (!same) continue;
+
+        QString mnt = parts[1];
+        mnt.replace(QStringLiteral("\\040"), QStringLiteral(" "));
+        mnt.replace(QStringLiteral("\\011"), QStringLiteral("\t"));
+        mnt.replace(QStringLiteral("\\012"), QStringLiteral("\n"));
+        mnt.replace(QStringLiteral("\\134"), QStringLiteral("\\"));
+        if (mnt.startsWith(QLatin1String("/run/media")) ||
+            mnt.startsWith(QLatin1String("/media")) ||
+            mnt.startsWith(QLatin1String("/mnt"))) {
+            return mnt;
+        }
+        if (firstMatch.isEmpty()) firstMatch = mnt;
+    }
+    return firstMatch;
+}
+}
+
+bool XdgUtils::mountDevice(const QString& devicePath, QString& outMountPoint,
+                           QString& outError, QWidget* parentWidget) {
+    outMountPoint.clear();
+    outError.clear();
+
+    if (devicePath.isEmpty() || !devicePath.startsWith(QLatin1String("/dev/")) ||
+        !QFileInfo::exists(devicePath)) {
+        outError = QStringLiteral("Device does not exist: %1").arg(devicePath);
+        return false;
+    }
+
+    QString existing = findMountedPointForDevice(devicePath);
+    if (!existing.isEmpty()) {
+        outMountPoint = existing;
+        return true;
+    }
+
+    sudoDebugLog(QStringLiteral("mount: invoked dev=[%1]").arg(devicePath));
+
+    QString udisksErr;
+    // 1. непривилегированное монтирование через udisksctl без ожидания ввода пароля
+    if (!QStandardPaths::findExecutable(QStringLiteral("udisksctl")).isEmpty()) {
+        QByteArray out;
+        int exitCode = -1;
+        if (runCommand({QStringLiteral("udisksctl"), QStringLiteral("mount"),
+                        QStringLiteral("-b"), devicePath, QStringLiteral("--no-user-interaction")},
+                       10000, &out, &udisksErr, &exitCode) && exitCode == 0) {
+            QString mnt = findMountedPointForDevice(devicePath);
+            if (mnt.isEmpty()) {
+                const QString outStr = QString::fromUtf8(out).trimmed();
+                static const QRegularExpression mountedRe(QStringLiteral("Mounted\\s+.+?\\s+at\\s+(.+?)\\.?$"));
+                const auto m = mountedRe.match(outStr);
+                if (m.hasMatch()) mnt = m.captured(1).trimmed();
+            }
+            if (!mnt.isEmpty()) {
+                outMountPoint = mnt;
+                sudoDebugLog(QStringLiteral("mount: udisksctl ok mnt=[%1]").arg(mnt));
+                return true;
+            }
+        }
+    }
+
+    // 2. пробуем mount без привилегий если в fstab есть флаг user
+    {
+        QByteArray out;
+        QString err;
+        int exitCode = -1;
+        if (runCommand({QStringLiteral("mount"), devicePath}, 5000, &out, &err, &exitCode) && exitCode == 0) {
+            const QString mnt = findMountedPointForDevice(devicePath);
+            if (!mnt.isEmpty()) {
+                outMountPoint = mnt;
+                sudoDebugLog(QStringLiteral("mount: unprivileged mount ok mnt=[%1]").arg(mnt));
+                return true;
+            }
+        }
+    }
+
+    // 3. привилегированный mount в точку из fstab или /run/media/$USER/<label|dev>
+    QString userName = currentUserName();
+    if (userName.isEmpty()) userName = QStringLiteral("user");
+    const QString devName = QFileInfo(devicePath).fileName();
+    const QString uidStr = QString::number(::getuid());
+    const QString gidStr = QString::number(::getgid());
+
+    const QString script = QStringLiteral(
+        "dev=\"$1\"; uid=\"$2\"; gid=\"$3\"; user=\"$4\"; name=\"$5\"; "
+        "if findmnt --fstab -S \"$dev\" >/dev/null 2>&1; then "
+        "    mount \"$dev\" && exit 0; "
+        "fi; "
+        "lbl=$(blkid -o value -s LABEL \"$dev\" 2>/dev/null | tr -d '/\\n\\r'); "
+        "if [ -n \"$lbl\" ] && [ \"$lbl\" != \".\" ] && [ \"$lbl\" != \"..\" ]; then name=\"$lbl\"; fi; "
+        "base=\"/run/media/$user\"; "
+        "mkdir -p \"$base\" && chmod 0755 \"$base\" 2>/dev/null || true; "
+        "target=\"$base/$name\"; i=1; "
+        "while mountpoint -q \"$target\" 2>/dev/null; do target=\"$base/${name}_$i\"; i=$((i+1)); done; "
+        "mkdir -p \"$target\" || exit 1; "
+        "fs=$(blkid -o value -s TYPE \"$dev\" 2>/dev/null); "
+        "ok=0; "
+        "case \"$fs\" in vfat|msdos|exfat|ntfs|ntfs3|udf) "
+        "    mount -o \"uid=$uid,gid=$gid\" \"$dev\" \"$target\" && ok=1 ;; "
+        "esac; "
+        "if [ \"$ok\" -eq 0 ]; then mount \"$dev\" \"$target\" && ok=1; fi; "
+        "if [ \"$ok\" -eq 0 ]; then rmdir \"$target\" 2>/dev/null || true; exit 1; fi"
+    );
+
+    QByteArray out;
+    QString err;
+    int exitCode = -1;
+    const QStringList mountCmd{
+        QStringLiteral("sh"), QStringLiteral("-c"), script, QStringLiteral("_"),
+        devicePath, uidStr, gidStr, userName, devName
+    };
+    const bool ok = runPrivileged(mountCmd, 120000, &out, &err, &exitCode, parentWidget);
+    sudoDebugLog(QStringLiteral("mount: privileged done ok=%1 exit=%2 err=[%3]")
+                 .arg(ok ? 1 : 0).arg(exitCode).arg(err));
+
+    const QString mounted = findMountedPointForDevice(devicePath);
+    if (!mounted.isEmpty()) {
+        outMountPoint = mounted;
+        return true;
+    }
+
+    if (err.contains(QStringLiteral("cancelled"), Qt::CaseInsensitive) ||
+        err.contains(QStringLiteral("canceled"), Qt::CaseInsensitive) ||
+        err.contains(QStringLiteral("dismissed"), Qt::CaseInsensitive) ||
+        err.contains(QStringLiteral("not authorized"), Qt::CaseInsensitive) ||
+        err.contains(QStringLiteral("denied"), Qt::CaseInsensitive)) {
+        outError = QStringLiteral("Authentication cancelled");
+        return false;
+    }
+
+    if (!err.isEmpty()) {
+        outError = err;
+    } else if (!udisksErr.isEmpty()) {
+        outError = udisksErr;
+    } else if (exitCode != 0) {
+        outError = QStringLiteral("Failed to mount %1 (exit code %2)").arg(devicePath).arg(exitCode);
+    } else {
+        outError = QStringLiteral("Failed to mount %1").arg(devicePath);
     }
     return false;
 }
@@ -1647,7 +2020,7 @@ bool XdgUtils::moveItem(const std::filesystem::path& src, const std::filesystem:
             return false;
         }
         // sudo фолбэк только на отказе доступа (иначе лишний вопрос
-        // пароля на «не нашей» ошибке); мутация и листинг одним вызовом
+        // пароля на не нашей ошибке); мутация и листинг одним вызовом
         if (ec == std::errc::permission_denied || ec == std::errc::operation_not_permitted) {
             QString sudoErr;
             if (sudoFileOp(PrivOp::Move, {src, dest}, dest.parent_path(), sudoErr)) {
@@ -1680,57 +2053,35 @@ bool XdgUtils::copyItem(const std::filesystem::path& src, const std::filesystem:
         uintmax_t totalBytes = std::filesystem::file_size(src, ec);
         if (ec) totalBytes = 0;
 
-        errno = 0;
-        std::ifstream in(src, std::ios::binary);
-        if (!in) {
-            // sudo фолбэк, если источник нечитаем без root (только eacces/
-            // cp a и свежий листинг одним вызовом
-            const int openErrno = errno;
-            if (openErrno == EACCES || openErrno == EPERM) {
-                QString sudoErr;
-                if (sudoFileOp(PrivOp::Copy, {src, dest}, dest.parent_path(), sudoErr)) {
-                    return true;
-                }
-                errorMsg = sudoErr.isEmpty() ? QStringLiteral("Cannot open source file for reading") : sudoErr;
-                return false;
-            }
-            errorMsg = "Cannot open source file for reading";
-            return false;
-        }
-
-        errno = 0;
-        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            // sudo фолбэк, если каталог назначения защищён root
-            // (только eacces/eperm, прочие ошибки не повод спрашивать пароль)
-            const int openErrno = errno;
-            if (openErrno == EACCES || openErrno == EPERM) {
-                QString sudoErr;
-                if (sudoFileOp(PrivOp::Copy, {src, dest}, dest.parent_path(), sudoErr)) {
-                    return true;
-                }
-                errorMsg = sudoErr.isEmpty() ? QStringLiteral("Cannot open destination file for writing") : sudoErr;
-                return false;
-            }
-            errorMsg = "Cannot open destination file for writing";
-            return false;
-        }
-
         auto isCancelled = [&]() { return cancelToken && cancelToken->load(); };
-        if (!copyStream(in, out,
-                        isCancelled,
-                        [&](uintmax_t copied) {
-                            if (progressCallback && totalBytes > 0) {
-                                progressCallback(copied, totalBytes);
-                            }
-                        }, errorMsg)) {
-            in.close();
-            out.close();
-            std::filesystem::remove(dest, ec);
+        uintmax_t copiedBytes = 0;
+        const CopyFileResult res = copyRegularFileFd(
+            src, dest, isCancelled,
+            [&](uintmax_t copied) {
+                if (progressCallback && totalBytes > 0) {
+                    progressCallback(copied, totalBytes);
+                }
+            },
+            /*syncOnClose=*/true, copiedBytes, errorMsg);
+        if (res == CopyFileResult::SudoIn) {
+            QString sudoErr;
+            if (sudoFileOp(PrivOp::Copy, {src, dest}, dest.parent_path(), sudoErr)) {
+                return true;
+            }
+            errorMsg = sudoErr.isEmpty() ? QStringLiteral("Cannot open source file for reading") : sudoErr;
             return false;
         }
-        out.close();
-        in.close();
+        if (res == CopyFileResult::SudoOut) {
+            QString sudoErr;
+            if (sudoFileOp(PrivOp::Copy, {src, dest}, dest.parent_path(), sudoErr)) {
+                return true;
+            }
+            errorMsg = sudoErr.isEmpty() ? QStringLiteral("Cannot open destination file for writing") : sudoErr;
+            return false;
+        }
+        if (res != CopyFileResult::Ok) {
+            return false;
+        }
 
         // сохраняем права исходного файла (включая +x)
         auto srcStatus = std::filesystem::status(src, ec);
@@ -1763,6 +2114,8 @@ bool XdgUtils::copyItem(const std::filesystem::path& src, const std::filesystem:
             return false;
         }
         uintmax_t dirCopied = 0;
+        uintmax_t unflushedDirBytes = 0;
+        constexpr uintmax_t kDirSyncThreshold = 4 * 1024 * 1024;
         int walkErrors = 0;
         auto rit = std::filesystem::recursive_directory_iterator(
             src, std::filesystem::directory_options::skip_permission_denied, walkEc);
@@ -1780,9 +2133,8 @@ bool XdgUtils::copyItem(const std::filesystem::path& src, const std::filesystem:
                 return false;
             }
             const auto& entry = *rit;
-            std::error_code relEc;
-            auto rel = std::filesystem::relative(entry.path(), src, relEc);
-            if (relEc) {
+            const std::filesystem::path rel = entry.path().lexically_relative(src);
+            if (rel.empty() || rel == ".") {
                 rit.increment(walkEc);
                 continue;
             }
@@ -1798,31 +2150,33 @@ bool XdgUtils::copyItem(const std::filesystem::path& src, const std::filesystem:
             } else if (!eEc && std::filesystem::is_directory(symSt)) {
                 std::filesystem::create_directories(target, eEc);
             } else if (!eEc && std::filesystem::is_regular_file(symSt)) {
-                std::ifstream in(entry.path(), std::ios::binary);
-                std::ofstream out(target, std::ios::binary | std::ios::trunc);
-                if (in && out) {
-                    if (!copyStream(in, out, isCancelled,
-                                    [&](uintmax_t n) {
-                                        if (progressCallback) progressCallback(dirCopied + n, 0);
-                                    }, errorMsg)) {
-                        in.close();
-                        out.close();
-                        std::error_code rmEc;
-                        std::filesystem::remove_all(dest, rmEc);
-                        return false;
+                uintmax_t fileCopied = 0;
+                const CopyFileResult res = copyRegularFileFd(
+                    entry.path(), target, isCancelled,
+                    [&](uintmax_t n) {
+                        if (progressCallback) progressCallback(dirCopied + n, 0);
+                    },
+                    /*syncOnClose=*/false, fileCopied, errorMsg);
+                if (res == CopyFileResult::Ok) {
+                    dirCopied += fileCopied;
+                    if (fileCopied < kDirSyncThreshold) {
+                        unflushedDirBytes += fileCopied;
+                        if (unflushedDirBytes >= kDirSyncThreshold) {
+                            syncDirFilesystem(dest);
+                            unflushedDirBytes = 0;
+                        }
                     }
-                    out.close();
-                    std::error_code sizeEc;
-                    const uintmax_t fileSize = std::filesystem::file_size(target, sizeEc);
-                    if (!sizeEc) dirCopied += fileSize;
+                    auto entrySt = std::filesystem::status(entry.path(), eEc);
+                    if (!eEc) {
+                        std::filesystem::permissions(target, entrySt.permissions(),
+                            std::filesystem::perm_options::replace, eEc);
+                    }
+                } else if (res == CopyFileResult::SudoIn || res == CopyFileResult::SudoOut) {
+                    ++walkErrors;
                 } else {
-                    std::filesystem::copy_file(entry.path(), target,
-                        std::filesystem::copy_options::overwrite_existing, eEc);
-                }
-                auto entrySt = std::filesystem::status(entry.path(), eEc);
-                if (!eEc) {
-                    std::filesystem::permissions(target, entrySt.permissions(),
-                        std::filesystem::perm_options::replace, eEc);
+                    std::error_code rmEc;
+                    std::filesystem::remove_all(dest, rmEc);
+                    return false;
                 }
             } else if (!eEc && std::filesystem::is_fifo(symSt)) {
                 // mkfifo, иначе копия станет пустым каталогом; права от
@@ -1845,6 +2199,9 @@ bool XdgUtils::copyItem(const std::filesystem::path& src, const std::filesystem:
             std::filesystem::remove_all(dest, rmEc);
             errorMsg = "Cancelled";
             return false;
+        }
+        if (unflushedDirBytes > 0) {
+            syncDirFilesystem(dest);
         }
         if (walkErrors > 0) {
             // копия неполная, успехом не считаем
@@ -2009,7 +2366,7 @@ bool runFirstSuccessful(const std::vector<ArchiveCmd>& cmds, QString& errorMsg,
         }
         if (runAndWait(proc, errorMsg, cancelToken)) return true;
         if (cancelToken && cancelToken->load()) return false;
-        // gnu tar/7z сами начинают stderr с «<программа>:», не дублируем
+        // gnu tar/7z сами начинают stderr с <программа>:, не дублируем
         const QString detail = errorMsg.trimmed();
         const QString progName = QFileInfo(cmd.program).fileName();
         if (detail.startsWith(cmd.program + ":") || detail.startsWith(progName + ":"))
@@ -2298,7 +2655,7 @@ bool XdgUtils::extractArchive(const std::filesystem::path& archivePath,
     }
 
     // если имя занято файлом то берем свободное имя
-    // поэтому берём свободное «имя (2)»; существующий каталог валиден
+    // поэтому берём свободное имя (2); существующий каталог валиден
     std::filesystem::path dest = destination;
     std::error_code ec;
     if (std::filesystem::exists(dest, ec) && !std::filesystem::is_directory(dest, ec)) {
@@ -2424,7 +2781,7 @@ bool XdgUtils::extractArchiveEntries(const std::filesystem::path& archivePath,
         return false;
     }
 
-    // имена подставляем как в листинге (tar хранит «./sub/…», 7z/zip без
+    // имена подставляем как в листинге (tar хранит ./sub/…, 7z/zip без
     // завершающий слеш срезаем а ведущий минус защищаем точкой со слешем
     QStringList names;
     for (const QString& raw : entryPaths) {
